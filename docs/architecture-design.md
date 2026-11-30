@@ -316,11 +316,11 @@ flowchart TD
 ## 7. 分阶段实施路线图
 
 ### Milestone 1：Android + Windows 完整闭环（WebSocket / USB）— *最快落地可用*
-- [ ] 初始化 KMP + Compose Multiplatform 多模块工程（`:shared`, `:desktopApp`, `:androidApp`）
-- [ ] 实现 `:shared` 核心：统一协议模型（含 `LyricFetchRequest` / `LyricPayload`）、`TrackSessionManager`、`PlaybackClockEngine`、LRC 解析与双语合并、多源聚合器（网易云 / QQ音乐 / LRCLIB + 拦截页熔断器）与 SQLite 缓存
-- [ ] 实现 `:androidApp`：通知监听 + `MediaSession` 采集/反控、前台保活服务、WebSocket 客户端（扫码配对 + USB `127.0.0.1` 模式）、复用 `:shared` 的手机代查歌词响应器（`lyric_req` / `lyric_res`）、极简状态页
-- [ ] 实现 `:desktopApp`：Ktor WebSocket Server + mDNS + USB `adb reverse` 辅助、本地离线 `.lrc` 目录兜底、透明穿透悬浮歌词条（`WS_EX_TOOLWINDOW` + `WS_EX_NOACTIVATE` + `WS_EX_TRANSPARENT` + 老板键 + 全局热键）、托盘管理窗（多行预览 + 手动换词 + 时间微调 + 搜词模式切换）
-- [ ] **验收标准**：Android 手机连耳机播放网易云/QQ/Apple Music，Windows 电脑秒出同步双语悬浮歌词；在模拟封锁音乐域名的网络下可自动熔断并无缝通过手机代查或 LRCLIB 拿到歌词，锁定可穿透操作底层应用，快捷键可秒隐与切歌。
+- [x] 初始化 KMP + Compose Multiplatform 多模块工程（`:shared`, `:desktopApp`, `:androidApp`）
+- [x] 实现 `:shared` 核心：统一协议模型（含 `LyricFetchRequest` / `LyricPayload`）、`TrackSessionManager`、`PlaybackClockEngine`、LRC 解析与双语合并、多源聚合器（网易云 / QQ音乐 / LRCLIB + 拦截页熔断器）与 SQLite 缓存
+- [x] 实现 `:androidApp`：通知监听 + `MediaSession` 采集/反控、前台保活服务、WebSocket 客户端（扫码配对 + USB `127.0.0.1` 模式）、复用 `:shared` 的手机代查歌词响应器（`lyric_req` / `lyric_res`）、极简状态页
+- [x] 实现 `:desktopApp`：Ktor WebSocket Server + mDNS + USB `adb reverse` 辅助、本地离线 `.lrc` 目录兜底、透明穿透悬浮歌词条（`WS_EX_TOOLWINDOW` + `WS_EX_NOACTIVATE` + `WS_EX_TRANSPARENT` + 老板键 + 全局热键）、托盘管理窗（多行预览 + 手动换词 + 时间微调 + 搜词模式切换）
+- [ ] **验收标准**：Android 手机连耳机播放网易云/QQ/Apple Music，Windows 电脑秒出同步双语悬浮歌词；在模拟封锁音乐域名的网络下可自动熔断并无缝通过手机代查或 LRCLIB 拿到歌词，锁定可穿透操作底层应用，快捷键可秒隐与切歌（已完成全部编码与自动化单测/集成测试，待真机实测验收）。
 
 ### Milestone 2：纯蓝牙 BLE 升级（上班免网络 + 兼容 iPhone）
 - [ ] 新建 `win-ble-bridge` 轻量原生 WinRT BLE Sidecar（stdio NDJSON 协议）

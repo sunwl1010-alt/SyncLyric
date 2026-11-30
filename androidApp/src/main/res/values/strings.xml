@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">SyncLyric 伴侣</string>
+    <string name="listener_service_name">SyncLyric 媒体播放状态监听</string>
+</resources>

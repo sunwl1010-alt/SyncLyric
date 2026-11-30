@@ -14,7 +14,7 @@
 ## 当前进度
 
 - [x] 完成产品需求、通信协议、核心同步算法、Win32 悬浮窗机制与三阶段路线图设计
-- [ ] **Milestone 1**（待确认后启动）：初始化 KMP 工程并打通 Android + Windows（WebSocket / USB）完整闭环
+- [x] **Milestone 1**（代码与自动化测试已完成，待真机实测验收）：初始化 KMP 工程并打通 Android + Windows（WebSocket / USB）完整闭环
 - [ ] **Milestone 2**：接入 `win-ble-bridge` 实现 Android BLE GATT 与 iOS BLE AMS 免装同步
 - [ ] **Milestone 3**：逐字歌词进阶、外观预设与安装包分发
 

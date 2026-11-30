@@ -1,0 +1,367 @@
+package com.synclyric.android.ui
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.synclyric.android.discovery.LanServerDiscovery
+import com.synclyric.android.media.MediaBridgeRepository
+import com.synclyric.android.service.SyncForegroundService
+import com.synclyric.protocol.PlayStatus
+
+private val AndroidDarkColors = darkColorScheme(
+    primary = Color(0xFF38BDF8),
+    secondary = Color(0xFF818CF8),
+    background = Color(0xFF0F172A),
+    surface = Color(0xFF1E293B),
+    onBackground = Color(0xFFF1F5F9),
+    onSurface = Color(0xFFF1F5F9)
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = AndroidDarkColors) {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    CompanionScreen()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompanionScreen() {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val prefs = remember { context.getSharedPreferences("synclyric_prefs", Context.MODE_PRIVATE) }
+
+    var useUsbMode by remember { mutableStateOf(prefs.getBoolean("use_usb", false)) }
+    var hostInput by remember { mutableStateOf(prefs.getString("host", "").orEmpty()) }
+    var portInput by remember { mutableStateOf(prefs.getString("port", "18421").orEmpty()) }
+    var pinInput by remember { mutableStateOf(prefs.getString("pin", "").orEmpty()) }
+
+    var hasNotifListener by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
+    var ignoringBattery by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+    var hasPostNotif by remember { mutableStateOf(hasPostNotificationPermission(context)) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPostNotif = granted
+    }
+
+    val discovery = remember { LanServerDiscovery(context) }
+    val discoveredServers by discovery.servers.collectAsState()
+
+    DisposableEffect(lifecycleOwner) {
+        discovery.start()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotifListener = isNotificationListenerEnabled(context)
+                ignoringBattery = isIgnoringBatteryOptimizations(context)
+                hasPostNotif = hasPostNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            discovery.stop()
+        }
+    }
+
+    val currentTrack by MediaBridgeRepository.currentTrack.collectAsState()
+    val currentState by MediaBridgeRepository.currentState.collectAsState()
+    val syncStatus by MediaBridgeRepository.syncStatus.collectAsState()
+    val logs by MediaBridgeRepository.logs.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("SyncLyric 伴侣", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+
+        // 1. Permissions checklist
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("权限与后台健康检查", fontWeight = FontWeight.SemiBold)
+                PermissionRow(
+                    title = "通知使用权（读取媒体播放状态）",
+                    granted = hasNotifListener,
+                    onRequest = {
+                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    }
+                )
+                PermissionRow(
+                    title = "忽略电池优化（防止息屏断连）",
+                    granted = ignoringBattery,
+                    onRequest = {
+                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:${context.packageName}")
+                        }
+                        runCatching { context.startActivity(intent) }.onFailure {
+                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }
+                    }
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    PermissionRow(
+                        title = "通知权限（常驻同步提示）",
+                        granted = hasPostNotif,
+                        onRequest = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                    )
+                }
+            }
+        }
+
+        // 2. Live captured media
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("本机媒体捕获状态", fontWeight = FontWeight.SemiBold)
+                if (currentTrack == null) {
+                    Text("暂未检测到正在播放的音乐（打开网易云/QQ/Apple Music 播放任意歌曲即可）", fontSize = 13.sp, color = Color(0xFF94A3B8))
+                } else {
+                    Text("${currentTrack?.title} - ${currentTrack?.artist}", fontWeight = FontWeight.Medium, color = Color(0xFF38BDF8))
+                    val statusLabel = when (currentState?.status) {
+                        PlayStatus.PLAYING -> "播放中"
+                        PlayStatus.PAUSED -> "已暂停"
+                        else -> "已停止"
+                    }
+                    Text(
+                        "$statusLabel · 进度 ${(currentState?.positionMs ?: 0L) / 1000}s / ${(currentTrack?.durationMs ?: 0L) / 1000}s",
+                        fontSize = 12.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+                }
+            }
+        }
+
+        // 3. Connection config
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("连接电脑端", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !useUsbMode,
+                        onClick = { useUsbMode = false },
+                        label = { Text("局域网 Wi-Fi") }
+                    )
+                    FilterChip(
+                        selected = useUsbMode,
+                        onClick = { useUsbMode = true },
+                        label = { Text("USB 数据线 (127.0.0.1)") }
+                    )
+                }
+
+                if (useUsbMode) {
+                    Text(
+                        "请在电脑端点击「一键配置 USB adb reverse」，即可直接连接 127.0.0.1:${portInput.ifBlank { "18421" }}（无需输入 PIN）。",
+                        fontSize = 12.sp,
+                        color = Color(0xFF7DD3FC)
+                    )
+                } else {
+                    if (discoveredServers.isNotEmpty()) {
+                        Text("局域网自动发现的电脑：", fontSize = 12.sp, color = Color(0xFF94A3B8))
+                        discoveredServers.forEach { srv ->
+                            Surface(
+                                color = Color(0xFF0F172A),
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    hostInput = srv.host
+                                    portInput = srv.port.toString()
+                                }
+                            ) {
+                                Text(
+                                    "${srv.name} (${srv.host}:${srv.port}) — 点击填入",
+                                    modifier = Modifier.padding(10.dp),
+                                    fontSize = 13.sp,
+                                    color = Color(0xFF38BDF8)
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = hostInput,
+                        onValueChange = { hostInput = it },
+                        label = { Text("电脑 IP 地址（如 192.168.1.20）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = portInput,
+                            onValueChange = { portInput = it },
+                            label = { Text("端口") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = pinInput,
+                            onValueChange = { pinInput = it },
+                            label = { Text("6位配对 PIN") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(
+                        onClick = {
+                            if (syncStatus.running) {
+                                val stopIntent = Intent(context, SyncForegroundService::class.java).apply {
+                                    action = SyncForegroundService.ACTION_STOP
+                                }
+                                context.startService(stopIntent)
+                            } else {
+                                val targetHost = if (useUsbMode) "127.0.0.1" else hostInput.trim()
+                                val targetPort = portInput.trim().toIntOrNull() ?: 18421
+                                val targetPin = if (useUsbMode) "" else pinInput.trim()
+                                prefs.edit()
+                                    .putBoolean("use_usb", useUsbMode)
+                                    .putString("host", hostInput.trim())
+                                    .putString("port", targetPort.toString())
+                                    .putString("pin", pinInput.trim())
+                                    .apply()
+
+                                val startIntent = Intent(context, SyncForegroundService::class.java).apply {
+                                    action = SyncForegroundService.ACTION_START
+                                    putExtra(SyncForegroundService.EXTRA_HOST, targetHost)
+                                    putExtra(SyncForegroundService.EXTRA_PORT, targetPort)
+                                    putExtra(SyncForegroundService.EXTRA_PIN, targetPin)
+                                }
+                                ContextCompat.startForegroundService(context, startIntent)
+                            }
+                        },
+                        enabled = syncStatus.running || useUsbMode || (hostInput.isNotBlank() && pinInput.isNotBlank()),
+                        colors = if (syncStatus.running) {
+                            ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
+                        } else {
+                            ButtonDefaults.buttonColors()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (syncStatus.running) "停止同步" else "开始后台同步")
+                    }
+                }
+
+                Text(
+                    "连接状态：${syncStatus.statusText}",
+                    fontSize = 13.sp,
+                    color = if (syncStatus.connected) Color(0xFF4ADE80) else Color(0xFFFBBF24)
+                )
+            }
+        }
+
+        // 4. Logs (including Mobile-Assisted Fetch logs)
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("运行与手机代查日志", fontWeight = FontWeight.SemiBold)
+                if (logs.isEmpty()) {
+                    Text("暂无日志", fontSize = 12.sp, color = Color(0xFF94A3B8))
+                } else {
+                    logs.take(10).forEach { entry ->
+                        Text(entry, fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    title: String,
+    granted: Boolean,
+    onRequest: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, fontSize = 13.sp)
+            Text(
+                if (granted) "已授权" else "未授权",
+                fontSize = 12.sp,
+                color = if (granted) Color(0xFF4ADE80) else Color(0xFFFBBF24)
+            )
+        }
+        if (!granted) {
+            OutlinedButton(onClick = onRequest) {
+                Text("去开启")
+            }
+        }
+    }
+}
+
+private fun isNotificationListenerEnabled(context: Context): Boolean {
+    val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
+    return flat.contains(context.packageName)
+}
+
+private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+    return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun hasPostNotificationPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+    return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
+}
