@@ -1,0 +1,23 @@
+# SyncLyric
+
+> 手机端继续用蓝牙耳机听歌，Windows 电脑端以极简、可穿透、可秒隐的桌面悬浮窗实时同步双语歌词，并支持全局快捷键反向控播。
+
+## 核心亮点
+
+- **双端兼容、不抢蓝牙耳机**：
+  - **iOS**：通过系统原生低功耗蓝牙 **BLE AMS** 直连读取任意音乐 App 播放信息与控制切歌，**iPhone 零安装 App**。
+  - **Android**：轻量伴侣 App 通过 `MediaSession` 采集任意音乐 App 播放状态，支持 **BLE GATT** 主通道及 **LAN Wi-Fi / USB (`adb reverse`) WebSocket** 备选通道，无视公司内网隔离。
+- **多源双语歌词引擎（支持受限办公网自适应降级）**：聚合网易云音乐、QQ音乐与 LRCLIB 兜底，支持本地 SQLite 缓存、拦截页熔断降级、Android 伴侣手机代查回传 LRC 及本地离线 `.lrc` 目录兜底，并具备单调时钟 60fps 外推、时间轴微调与手动换词绑定。
+- **办公低打扰设计**：透明置顶悬浮条支持锁定鼠标穿透（`WS_EX_TRANSPARENT`）、隐藏任务栏与 `Alt+Tab`（`WS_EX_TOOLWINDOW`）、不抢工作焦点（`WS_EX_NOACTIVATE`）及老板键一键秒隐（`Ctrl+Alt+L`）。
+- **KMP 统一技术栈**：基于 **Kotlin Multiplatform + Compose Multiplatform**（`:shared` + `:desktopApp` + `:androidApp`），Windows 蓝牙底层通过轻量原生 **WinRT BLE Sidecar** 隔离。
+
+## 当前进度
+
+- [x] 完成产品需求、通信协议、核心同步算法、Win32 悬浮窗机制与三阶段路线图设计
+- [ ] **Milestone 1**（待确认后启动）：初始化 KMP 工程并打通 Android + Windows（WebSocket / USB）完整闭环
+- [ ] **Milestone 2**：接入 `win-ble-bridge` 实现 Android BLE GATT 与 iOS BLE AMS 免装同步
+- [ ] **Milestone 3**：逐字歌词进阶、外观预设与安装包分发
+
+## 文档导航
+
+- 完整产品与架构设计：[docs/architecture-design.md](./docs/architecture-design.md)

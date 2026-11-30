@@ -1,0 +1,37 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+**/build/
+local.properties
+*.hprof
+
+# Android
+captures/
+.cxx/
+.externalNativeBuild/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+*.jks
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# Rust / C# WinRT Sidecar (Milestone 2)
+win-ble-bridge/target/
+win-ble-bridge/bin/
+win-ble-bridge/obj/
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
