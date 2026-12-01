@@ -20,11 +20,15 @@
 
 ## 本地运行与打包
 
-- **打包 ProGuard 瘦身版标准 Windows 安装包 `.exe`**（推荐分发/本机安装使用）：
+- **一键构建并免管理员安装 / 覆盖升级桌面端**（推荐办公电脑 / 非管理员账户使用，默认安装到 `D:\SyncLyric` 并自动创建桌面与开始菜单快捷方式，彻底绕开 MSI 的 `D:\Config.Msi` 权限报错）：
+  ```powershell
+  .\scripts\install-desktop.ps1 -Build
+  ```
+- **打包 ProGuard 瘦身版标准 Windows 安装包 `.exe`**（适合有管理员权限的环境分发使用）：
   ```powershell
   .\gradlew.bat :desktopApp:packageReleaseExe
   ```
-  生成路径：`desktopApp/build/compose/binaries/main-release/exe/SyncLyric-<version>.exe`（已移除大型扩展图标库并启用 ProGuard 裁剪；升级安装需递增 `packageVersion`）。
+  生成路径：`desktopApp/build/compose/binaries/main-release/exe/SyncLyric-<version>.exe`（已移除大型扩展图标库并启用 ProGuard 裁剪；升级安装需递增 `packageVersion`。注意：若在无管理员权限的电脑上将安装包安装/覆盖到非 `C:` 盘如 `D:\`，Windows Installer 可能因无权修改 `D:\Config.Msi` 权限而报 `Error: 5`，此时请改用上方的 `scripts/install-desktop.ps1`）。
 - **打包免安装绿色便携版**（无需运行安装器）：
   ```powershell
   .\gradlew.bat :desktopApp:createReleaseDistributable
