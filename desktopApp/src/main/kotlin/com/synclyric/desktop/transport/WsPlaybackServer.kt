@@ -8,10 +8,13 @@ import com.synclyric.protocol.RemoteCommand
 import com.synclyric.protocol.TrackMetadata
 import com.synclyric.protocol.WireJson
 import com.synclyric.protocol.WireMessage
+import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.DefaultWebSocketServerSession
 import io.ktor.server.websocket.WebSockets
@@ -51,6 +54,7 @@ class WsPlaybackServer(
     private val pairingTokenProvider: () -> String,
     private val onTrackReceived: (TrackMetadata) -> Unit,
     private val onStateReceived: (PlaybackState) -> Unit,
+    private val onActivateRequested: () -> Unit = {},
     private val advertiseMdns: Boolean = true
 ) {
     private val _connectionInfo = MutableStateFlow(ServerConnectionInfo())
@@ -70,6 +74,15 @@ class WsPlaybackServer(
         val created = embeddedServer(CIO, port = requestedPort, host = "0.0.0.0") {
             install(WebSockets)
             routing {
+                get("/activate") {
+                    val remoteIp = runCatching { call.request.local.remoteAddress }.getOrDefault("")
+                    if (isLoopbackAddress(remoteIp)) {
+                        onActivateRequested()
+                        call.respondText("OK", status = HttpStatusCode.OK)
+                    } else {
+                        call.respondText("Forbidden", status = HttpStatusCode.Forbidden)
+                    }
+                }
                 webSocket("/ws") {
                     handleClientSession(this)
                 }
@@ -141,7 +154,7 @@ class WsPlaybackServer(
 
     private suspend fun handleClientSession(session: DefaultWebSocketServerSession) {
         val remoteIp = runCatching { session.call.request.local.remoteAddress }.getOrDefault("")
-        val isLoopback = remoteIp == "127.0.0.1" || remoteIp == "::1" || remoteIp == "0:0:0:0:0:0:0:1"
+        val isLoopback = isLoopbackAddress(remoteIp)
         var authenticated = false
         var clientLabel = ""
 
@@ -223,6 +236,9 @@ class WsPlaybackServer(
     }
 
     companion object {
+        fun isLoopbackAddress(ip: String): Boolean =
+            ip == "127.0.0.1" || ip == "::1" || ip == "0:0:0:0:0:0:0:1"
+
         fun detectBestLanIpv4(): String? {
             return runCatching {
                 val interfaces = NetworkInterface.getNetworkInterfaces().toList()

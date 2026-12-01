@@ -112,6 +112,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private const val DEFAULT_SERVER_PORT = 18421
+
 @Composable
 private fun CompanionScreen(
     incomingUri: String?,
@@ -123,16 +125,24 @@ private fun CompanionScreen(
 
     var useUsbMode by remember { mutableStateOf(prefs.getBoolean("use_usb", false)) }
     var hostInput by remember { mutableStateOf(prefs.getString("host", "").orEmpty()) }
-    var portInput by remember { mutableStateOf(prefs.getString("port", "18421").orEmpty()) }
+    val savedPortInt = prefs.getString("port", DEFAULT_SERVER_PORT.toString())?.toIntOrNull()
+    val initialPortStr = if (savedPortInt != null && savedPortInt in 1024..65535) {
+        savedPortInt.toString()
+    } else {
+        DEFAULT_SERVER_PORT.toString()
+    }
+    var portInput by remember { mutableStateOf(initialPortStr) }
     var pinInput by remember { mutableStateOf(prefs.getString("pin", "").orEmpty()) }
 
     fun startSyncService(targetHost: String, targetPort: Int, targetPin: String, isUsb: Boolean) {
-        prefs.edit()
+        val editor = prefs.edit()
             .putBoolean("use_usb", isUsb)
             .putString("host", if (isUsb) hostInput.trim() else targetHost)
-            .putString("port", targetPort.toString())
             .putString("pin", if (isUsb) pinInput.trim() else targetPin)
-            .apply()
+        if (!isUsb) {
+            editor.putString("port", targetPort.toString())
+        }
+        editor.apply()
 
         val startIntent = Intent(context, SyncForegroundService::class.java).apply {
             action = SyncForegroundService.ACTION_START
@@ -318,7 +328,7 @@ private fun CompanionScreen(
 
                 if (useUsbMode) {
                     Text(
-                        "请在电脑端点击「一键配置 USB adb reverse」，即可直接连接 127.0.0.1:${portInput.ifBlank { "18421" }}（无需输入 PIN）。",
+                        "请在电脑端点击「一键配置 USB adb reverse」，即可直接连接 127.0.0.1:$DEFAULT_SERVER_PORT（固定端口，无需输入 PIN）。",
                         fontSize = 12.sp,
                         color = Color(0xFF7DD3FC)
                     )
@@ -368,7 +378,9 @@ private fun CompanionScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = portInput,
-                            onValueChange = { portInput = it },
+                            onValueChange = { input ->
+                                portInput = input.filter { it.isDigit() }.take(5)
+                            },
                             label = { Text("端口") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -393,7 +405,17 @@ private fun CompanionScreen(
                                 context.startService(stopIntent)
                             } else {
                                 val targetHost = if (useUsbMode) "127.0.0.1" else hostInput.trim()
-                                val targetPort = portInput.trim().toIntOrNull() ?: 18421
+                                val targetPort = if (useUsbMode) {
+                                    DEFAULT_SERVER_PORT
+                                } else {
+                                    val parsed = portInput.trim().toIntOrNull()
+                                    if (parsed != null && parsed in 1024..65535) {
+                                        parsed
+                                    } else {
+                                        portInput = DEFAULT_SERVER_PORT.toString()
+                                        DEFAULT_SERVER_PORT
+                                    }
+                                }
                                 val targetPin = if (useUsbMode) "" else pinInput.trim()
                                 startSyncService(targetHost, targetPort, targetPin, isUsb = useUsbMode)
                             }

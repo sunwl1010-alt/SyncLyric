@@ -62,7 +62,8 @@ data class DesktopUiState(
     val circuitStates: List<ProviderCircuitState> = emptyList(),
     val adbStatusMessage: String = "",
     val hotkeyStatusMessage: String = "",
-    val isDemoMode: Boolean = false
+    val isDemoMode: Boolean = false,
+    val activationNonce: Long = 0L
 ) {
     val pairingQrPayload: String
         get() = "synclyric://${connection.lanIp}:${connection.boundPort}?token=${settings.pairingToken}"
@@ -105,7 +106,8 @@ class DesktopAppController(
                     clockEngine.updateState(state)
                     syncPositionSnapshot()
                 }
-            }
+            },
+            onActivateRequested = { openControlPanel() }
         )
 
         aggregator = LyricAggregator(
@@ -190,10 +192,12 @@ class DesktopAppController(
     }
 
     fun openControlPanel() {
+        val circuits = if (::aggregator.isInitialized) aggregator.circuitSnapshot() else emptyList()
         _uiState.update {
             it.copy(
                 panelOpen = true,
-                circuitStates = aggregator.circuitSnapshot()
+                circuitStates = circuits,
+                activationNonce = it.activationNonce + 1L
             )
         }
     }

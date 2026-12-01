@@ -86,6 +86,14 @@ fun ControlPanelWindow(
         title = "SyncLyric 管理面板",
         state = windowState
     ) {
+        LaunchedEffect(state.activationNonce) {
+            if ((window.extendedState and java.awt.Frame.ICONIFIED) != 0) {
+                window.extendedState = window.extendedState and java.awt.Frame.ICONIFIED.inv()
+            }
+            window.toFront()
+            window.requestFocus()
+        }
+
         MaterialTheme(colorScheme = AppDarkColors) {
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 var selectedTab by remember { mutableStateOf(0) }

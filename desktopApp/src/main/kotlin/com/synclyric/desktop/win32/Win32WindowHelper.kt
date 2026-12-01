@@ -56,6 +56,72 @@ object Win32WindowHelper {
         }
     }
 
+    fun applyToolWindowStyle(awtWindow: Window) {
+        if (!isWindows() || !awtWindow.isDisplayable) return
+        runCatching {
+            val pointer = Native.getComponentPointer(awtWindow) ?: return
+            val hwnd = HWND(pointer)
+            val user32 = User32.INSTANCE
+            var exStyle = user32.GetWindowLong(hwnd, GWL_EXSTYLE)
+            exStyle = (exStyle or WS_EX_TOOLWINDOW) and WS_EX_NOACTIVATE.inv() and WS_EX_TRANSPARENT.inv()
+            user32.SetWindowLong(hwnd, GWL_EXSTYLE, exStyle)
+            user32.SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE or SWP_NOSIZE or SWP_FRAMECHANGED
+            )
+        }
+    }
+
+    /**
+     * Positions a tray flyout menu near the cursor while keeping it completely inside
+     * the usable work area (avoiding clipping behind the Windows taskbar or screen edges).
+     */
+    fun positionPopupNearCursor(
+        cursorX: Int,
+        cursorY: Int,
+        widthDp: Int,
+        heightDp: Int
+    ): Pair<Int, Int> {
+        val usable = findUsableBoundsAt(cursorX, cursorY)
+            ?: return (cursorX - widthDp).coerceAtLeast(0) to (cursorY - heightDp - 8).coerceAtLeast(0)
+
+        val preferredX = (cursorX - widthDp / 2).coerceIn(
+            usable.x + 8,
+            (usable.x + usable.width - widthDp - 8).coerceAtLeast(usable.x + 8)
+        )
+        val fitsAbove = cursorY - heightDp - 8 >= usable.y
+        val preferredY = if (fitsAbove) {
+            cursorY - heightDp - 8
+        } else {
+            (cursorY + 8).coerceAtMost((usable.y + usable.height - heightDp - 8).coerceAtLeast(usable.y))
+        }
+        return preferredX to preferredY
+    }
+
+    private fun findUsableBoundsAt(x: Int, y: Int): Rectangle? {
+        val ge = runCatching { GraphicsEnvironment.getLocalGraphicsEnvironment() }.getOrNull() ?: return null
+        val screens = ge.screenDevices.mapNotNull { device ->
+            runCatching {
+                val gc = device.defaultConfiguration
+                val bounds = gc.bounds
+                val insets = java.awt.Toolkit.getDefaultToolkit().getScreenInsets(gc)
+                bounds to Rectangle(
+                    bounds.x + insets.left,
+                    bounds.y + insets.top,
+                    (bounds.width - insets.left - insets.right).coerceAtLeast(320),
+                    (bounds.height - insets.top - insets.bottom).coerceAtLeast(240)
+                )
+            }.getOrNull()
+        }
+        if (screens.isEmpty()) return null
+        return screens.firstOrNull { (full, _) -> full.contains(x, y) }?.second ?: screens.first().second
+    }
+
     /**
      * Ensures saved overlay coordinates fall inside at least one connected monitor's
      * usable screen bounds (recovering cleanly after disconnecting an external display).
