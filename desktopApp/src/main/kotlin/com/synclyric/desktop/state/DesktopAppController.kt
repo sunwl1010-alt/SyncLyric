@@ -123,7 +123,8 @@ class DesktopAppController(
             pairingTokenProvider = { _uiState.value.settings.pairingToken },
             onTrackReceived = { track -> transportCoordinator.onWsTrack(track) },
             onStateReceived = { state -> transportCoordinator.onWsState(state) },
-            onActivateRequested = { openControlPanel() }
+            onActivateRequested = { openControlPanel() },
+            onConnectionChanged = { conn -> transportCoordinator.onWsConnectionChanged(conn) }
         )
 
         bleSidecar = BleSidecarTransport(
@@ -164,11 +165,6 @@ class DesktopAppController(
         }
         if (_uiState.value.settings.bleEnabled) {
             bleSidecar.start()
-        }
-        scope.launch {
-            wsServer.connectionInfo.collect { conn ->
-                transportCoordinator.onWsConnectionChanged(conn)
-            }
         }
         scope.launch {
             transportCoordinator.connectionInfo.collect { conn ->

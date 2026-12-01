@@ -161,6 +161,7 @@ private fun CompanionScreen(
         val editor = prefs.edit()
             .putString("transport_mode", mode.name)
             .putBoolean("use_usb", isUsb)
+            .putBoolean("auto_sync_enabled", true)
             .putString("host", if (mode == AndroidTransportMode.WIFI) targetHost else hostInput.trim())
             .putString("pin", if (mode == AndroidTransportMode.WIFI) targetPin else pinInput.trim())
         if (mode == AndroidTransportMode.WIFI) {
@@ -251,6 +252,33 @@ private fun CompanionScreen(
     val currentState by MediaBridgeRepository.currentState.collectAsState()
     val syncStatus by MediaBridgeRepository.syncStatus.collectAsState()
     val logs by MediaBridgeRepository.logs.collectAsState()
+
+    LaunchedEffect(Unit) {
+        if (incomingUri == null &&
+            prefs.getBoolean("auto_sync_enabled", false) &&
+            !MediaBridgeRepository.syncStatus.value.running
+        ) {
+            when (transportMode) {
+                AndroidTransportMode.USB -> {
+                    startSyncService(AndroidTransportMode.USB, "127.0.0.1", DEFAULT_SERVER_PORT, "")
+                }
+                AndroidTransportMode.WIFI -> {
+                    val savedHost = hostInput.trim()
+                    val savedPin = pinInput.trim()
+                    if (savedHost.isNotBlank() && savedPin.isNotBlank()) {
+                        val validPort = portInput.trim().toIntOrNull()?.takeIf { it in 1024..65535 }
+                            ?: DEFAULT_SERVER_PORT
+                        startSyncService(AndroidTransportMode.WIFI, savedHost, validPort, savedPin)
+                    }
+                }
+                AndroidTransportMode.BLE -> {
+                    if (hasBlePerm) {
+                        startSyncService(AndroidTransportMode.BLE, "", DEFAULT_SERVER_PORT, "")
+                    }
+                }
+            }
+        }
+    }
 
     var displayPositionMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(currentState, currentTrack) {
@@ -495,6 +523,7 @@ private fun CompanionScreen(
                     Button(
                         onClick = {
                             if (syncStatus.running) {
+                                prefs.edit().putBoolean("auto_sync_enabled", false).apply()
                                 val stopIntent = Intent(context, SyncForegroundService::class.java).apply {
                                     action = SyncForegroundService.ACTION_STOP
                                 }

@@ -190,6 +190,26 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
             }
         }
 
+        if (!state.settings.overlayVisible) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1E3A5F))) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "桌面悬浮歌词当前处于隐藏状态，按 Ctrl+Alt+L 或点击右侧即可恢复显示。",
+                        modifier = Modifier.weight(1f),
+                        fontSize = 13.sp,
+                        color = Color(0xFFE0F2FE)
+                    )
+                    TextButton(onClick = { controller.toggleOverlayVisibility() }) {
+                        Text("立即显示")
+                    }
+                }
+            }
+        }
+
         BleConnectionCard(state = state, controller = controller)
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {

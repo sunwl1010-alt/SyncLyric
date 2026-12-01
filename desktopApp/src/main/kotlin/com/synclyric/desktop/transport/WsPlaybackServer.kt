@@ -55,7 +55,8 @@ class WsPlaybackServer(
     private val onTrackReceived: (TrackMetadata) -> Unit,
     private val onStateReceived: (PlaybackState) -> Unit,
     private val onActivateRequested: () -> Unit = {},
-    private val advertiseMdns: Boolean = true
+    private val advertiseMdns: Boolean = true,
+    private val onConnectionChanged: (ServerConnectionInfo) -> Unit = {}
 ) {
     private val _connectionInfo = MutableStateFlow(ServerConnectionInfo())
     val connectionInfo: StateFlow<ServerConnectionInfo> = _connectionInfo.asStateFlow()
@@ -72,7 +73,10 @@ class WsPlaybackServer(
         val lanIp = detectBestLanIpv4() ?: "127.0.0.1"
 
         val created = embeddedServer(CIO, port = requestedPort, host = "0.0.0.0") {
-            install(WebSockets)
+            install(WebSockets) {
+                pingPeriodMillis = 15_000L
+                timeoutMillis = 15_000L
+            }
             routing {
                 get("/activate") {
                     val remoteIp = runCatching { call.request.local.remoteAddress }.getOrDefault("")
@@ -94,10 +98,12 @@ class WsPlaybackServer(
             created.engine.resolvedConnectors().firstOrNull()?.port ?: requestedPort
         }.getOrDefault(requestedPort)
 
-        _connectionInfo.value = ServerConnectionInfo(
-            isConnected = false,
-            boundPort = actualPort,
-            lanIp = lanIp
+        updateConnectionInfo(
+            ServerConnectionInfo(
+                isConnected = false,
+                boundPort = actualPort,
+                lanIp = lanIp
+            )
         )
 
         if (advertiseMdns) {
@@ -116,7 +122,7 @@ class WsPlaybackServer(
         runCatching { server?.stop(300, 1000) }
         server = null
         activeSession.set(null)
-        _connectionInfo.value = ServerConnectionInfo()
+        updateConnectionInfo(ServerConnectionInfo())
     }
 
     suspend fun sendCommand(command: RemoteCommand): Boolean {
@@ -176,10 +182,12 @@ class WsPlaybackServer(
                                     runCatching { old.close(CloseReason(CloseReason.Codes.NORMAL, "Replaced")) }
                                 }
                             }
-                            _connectionInfo.value = _connectionInfo.value.copy(
-                                isConnected = true,
-                                clientName = clientLabel,
-                                transportLabel = if (isLoopback) "USB (127.0.0.1)" else "Wi-Fi ($remoteIp)"
+                            updateConnectionInfo(
+                                _connectionInfo.value.copy(
+                                    isConnected = true,
+                                    clientName = clientLabel,
+                                    transportLabel = if (isLoopback) "USB (127.0.0.1)" else "Wi-Fi ($remoteIp)"
+                                )
                             )
                             session.send(Frame.Text(WireJson.encodeToString<WireMessage>(WireMessage.HelloAck(true))))
                         } else {
@@ -211,13 +219,20 @@ class WsPlaybackServer(
             }
         } finally {
             if (activeSession.compareAndSet(session, null)) {
-                _connectionInfo.value = _connectionInfo.value.copy(
-                    isConnected = false,
-                    clientName = "",
-                    transportLabel = ""
+                updateConnectionInfo(
+                    _connectionInfo.value.copy(
+                        isConnected = false,
+                        clientName = "",
+                        transportLabel = ""
+                    )
                 )
             }
         }
+    }
+
+    private fun updateConnectionInfo(next: ServerConnectionInfo) {
+        _connectionInfo.value = next
+        onConnectionChanged(next)
     }
 
     private fun startMdns(port: Int, lanIp: String) {

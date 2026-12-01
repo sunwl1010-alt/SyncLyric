@@ -55,7 +55,9 @@ class NeteaseLyricProvider(
         }
 
         val root = WireJson.parseToJsonElement(body).jsonObject
-        val songs = root["result"]?.jsonObject?.get("songs")?.jsonArray ?: return@runCatching emptyList()
+        val resultObj = root["result"] as? JsonObject
+            ?: throw InterceptPageException("NetEase search returned unexpected result format")
+        val songs = resultObj["songs"]?.jsonArray ?: return@runCatching emptyList()
 
         songs.mapNotNull { elem ->
             val obj = elem.jsonObject
@@ -115,7 +117,7 @@ class NeteaseLyricProvider(
 
     companion object {
         const val PROVIDER_ID = "netease"
-        private const val SEARCH_URL = "https://music.163.com/api/search/get/web"
+        private const val SEARCH_URL = "https://music.163.com/api/cloudsearch/pc"
         private const val LYRIC_URL = "https://music.163.com/api/song/lyric"
         private const val REFERER = "https://music.163.com/"
         private const val USER_AGENT =

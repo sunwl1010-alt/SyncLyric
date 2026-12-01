@@ -45,6 +45,8 @@ class CircuitBreakerAndScorerTest {
 
         assertTrue(TrackScorer.score(target, good) > TrackScorer.score(target, wrongDuration))
         assertTrue(TrackScorer.score(target, good) > TrackScorer.score(target, wrongArtist))
+        assertEquals("带我走", MetadataNormalizer.cleanTitle("带我走 (电视剧《不良笑花》片尾曲)"))
+        assertEquals("无情画", MetadataNormalizer.cleanTitle("无情画 (网络剧《双世宠妃》第二季片头曲)"))
     }
 
     @Test
