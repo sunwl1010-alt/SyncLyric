@@ -18,6 +18,18 @@
 - [ ] **Milestone 2**：接入 `win-ble-bridge` 实现 Android BLE GATT 与 iOS BLE AMS 免装同步
 - [ ] **Milestone 3**：逐字歌词进阶、外观预设与安装包分发
 
+## 本地运行与打包
+
+- **打包免 Gradle 独立运行版 Windows `.exe`**（无需安装 WiX Toolset）：
+  ```powershell
+  .\gradlew.bat :desktopApp:createDistributable
+  ```
+  生成路径：`desktopApp/build/compose/binaries/main/app/SyncLyric/SyncLyric.exe`（整个 `SyncLyric` 文件夹自带精简 JRE，可直接复制到任意目录双击启动或创建桌面快捷方式，不再占用 Gradle）。
+- **构建 Android 伴侣 Debug APK**：
+  ```powershell
+  .\gradlew.bat :androidApp:assembleDebug
+  ```
+
 ## 文档导航
 
 - 完整产品与架构设计：[docs/architecture-design.md](./docs/architecture-design.md)

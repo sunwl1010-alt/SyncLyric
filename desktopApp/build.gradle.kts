@@ -49,11 +49,27 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "com.synclyric.desktop.MainKt"
+        jvmArgs("-Dfile.encoding=UTF-8")
 
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "SyncLyric"
             packageVersion = "1.0.0"
+
+            modules(
+                "java.sql",
+                "java.naming",
+                "java.management",
+                "java.logging",
+                "java.instrument",
+                "jdk.unsupported",
+                "jdk.crypto.ec"
+            )
+
+            windows {
+                menu = true
+                shortcut = true
+            }
         }
     }
 }
