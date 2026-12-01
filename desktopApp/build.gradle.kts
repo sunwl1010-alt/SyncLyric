@@ -19,6 +19,37 @@ kotlin {
     }
 }
 
+val isWindowsHost = System.getProperty("os.name").lowercase().contains("win")
+val winBleBridgeSourceDir = rootProject.layout.projectDirectory.dir("win-ble-bridge")
+val winBleBridgeOutExe = winBleBridgeSourceDir.file("bin/win-ble-bridge.exe")
+val generatedAppResourcesDir = layout.buildDirectory.dir("generated-app-resources")
+
+val compileWinBleBridge by tasks.registering(Exec::class) {
+    onlyIf { isWindowsHost }
+    inputs.dir(winBleBridgeSourceDir.dir("src"))
+    inputs.file(winBleBridgeSourceDir.file("build.ps1"))
+    outputs.file(winBleBridgeOutExe)
+    commandLine(
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        winBleBridgeSourceDir.file("build.ps1").asFile.absolutePath
+    )
+}
+
+val prepareWinBleBridgeResource by tasks.registering(Copy::class) {
+    dependsOn(compileWinBleBridge)
+    onlyIf { isWindowsHost }
+    from(winBleBridgeOutExe)
+    into(generatedAppResourcesDir.map { it.dir("windows") })
+}
+
+tasks.matching { it.name == "prepareAppResources" || it.name == "test" }.configureEach {
+    dependsOn(prepareWinBleBridgeResource)
+}
+
 dependencies {
     implementation(project(":shared"))
     implementation(compose.desktop.currentOs)
@@ -59,7 +90,8 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "SyncLyric"
-            packageVersion = "1.0.1"
+            packageVersion = "1.1.0"
+            appResourcesRootDir.set(generatedAppResourcesDir)
 
             modules(
                 "java.sql",

@@ -4,7 +4,11 @@ import com.synclyric.desktop.config.DesktopSettings
 import com.synclyric.desktop.config.DesktopSettingsStore
 import com.synclyric.desktop.lyrics.LocalFolderLrcReader
 import com.synclyric.desktop.transport.AdbReverseHelper
-import com.synclyric.desktop.transport.ServerConnectionInfo
+import com.synclyric.desktop.transport.BleBridgeUiState
+import com.synclyric.desktop.transport.BleDiscoveredDevice
+import com.synclyric.desktop.transport.BleSidecarTransport
+import com.synclyric.desktop.transport.TransportCoordinator
+import com.synclyric.desktop.transport.UnifiedConnectionInfo
 import com.synclyric.desktop.transport.WsPlaybackServer
 import com.synclyric.desktop.win32.GlobalHotKeyManager
 import com.synclyric.desktop.win32.HotKeyActions
@@ -46,7 +50,8 @@ import kotlinx.coroutines.launch
 
 data class DesktopUiState(
     val settings: DesktopSettings = DesktopSettings(),
-    val connection: ServerConnectionInfo = ServerConnectionInfo(),
+    val connection: UnifiedConnectionInfo = UnifiedConnectionInfo(),
+    val bleState: BleBridgeUiState = BleBridgeUiState(),
     val panelOpen: Boolean = false,
     val currentTrack: TrackMetadata? = null,
     val playStatus: PlayStatus = PlayStatus.STOPPED,
@@ -85,6 +90,8 @@ class DesktopAppController(
     private val sessionManager = TrackSessionManager(scope)
 
     private lateinit var wsServer: WsPlaybackServer
+    private lateinit var bleSidecar: BleSidecarTransport
+    private lateinit var transportCoordinator: TransportCoordinator
     private lateinit var aggregator: LyricAggregator
     private var hotKeyManager: GlobalHotKeyManager? = null
 
@@ -92,22 +99,50 @@ class DesktopAppController(
     private var demoJob: Job? = null
 
     fun start() {
-        wsServer = WsPlaybackServer(
-            scope = scope,
-            portProvider = { _uiState.value.settings.serverPort },
-            pairingTokenProvider = { _uiState.value.settings.pairingToken },
-            onTrackReceived = { track ->
+        transportCoordinator = TransportCoordinator(
+            wsSendCommand = { cmd -> wsServer.sendCommand(cmd) },
+            bleSendCommand = { cmd -> bleSidecar.sendCommand(cmd) },
+            wsRequestLyrics = { req -> wsServer.requestLyricsFromPhone(req) },
+            bleRequestLyrics = { req -> bleSidecar.requestLyricsFromPhone(req) },
+            onActiveTrack = { track ->
                 if (!_uiState.value.isDemoMode) {
                     sessionManager.onIncomingTrack(track)
                 }
             },
-            onStateReceived = { state ->
+            onActiveState = { state ->
                 if (!_uiState.value.isDemoMode) {
                     clockEngine.updateState(state)
                     syncPositionSnapshot()
                 }
-            },
+            }
+        )
+
+        wsServer = WsPlaybackServer(
+            scope = scope,
+            portProvider = { _uiState.value.settings.serverPort },
+            pairingTokenProvider = { _uiState.value.settings.pairingToken },
+            onTrackReceived = { track -> transportCoordinator.onWsTrack(track) },
+            onStateReceived = { state -> transportCoordinator.onWsState(state) },
             onActivateRequested = { openControlPanel() }
+        )
+
+        bleSidecar = BleSidecarTransport(
+            scope = scope,
+            onTrackReceived = { track -> transportCoordinator.onBleTrack(track) },
+            onStateReceived = { state -> transportCoordinator.onBleState(state) },
+            onConnectionChanged = { snapshot ->
+                transportCoordinator.onBleConnectionChanged(snapshot)
+                if (snapshot.connected && snapshot.address.isNotBlank()) {
+                    updateSettings {
+                        it.copy(
+                            lastBleDeviceAddress = snapshot.address,
+                            lastBleDeviceName = snapshot.deviceName.ifBlank { it.lastBleDeviceName }
+                        )
+                    }
+                }
+            },
+            autoReconnectAddressProvider = { _uiState.value.settings.lastBleDeviceAddress },
+            autoReconnectEnabledProvider = { _uiState.value.settings.bleAutoReconnect }
         )
 
         aggregator = LyricAggregator(
@@ -120,16 +155,29 @@ class DesktopAppController(
             circuitBreaker = circuitBreaker,
             localLrcReader = LocalFolderLrcReader { _uiState.value.settings.offlineLrcDir },
             mobileFetcher = MobileLyricFetcher { req ->
-                wsServer.requestLyricsFromPhone(req)
+                transportCoordinator.requestLyricsFromPhone(req)
             }
         )
 
         scope.launch {
             wsServer.start()
         }
+        if (_uiState.value.settings.bleEnabled) {
+            bleSidecar.start()
+        }
         scope.launch {
             wsServer.connectionInfo.collect { conn ->
+                transportCoordinator.onWsConnectionChanged(conn)
+            }
+        }
+        scope.launch {
+            transportCoordinator.connectionInfo.collect { conn ->
                 _uiState.update { it.copy(connection = conn) }
+            }
+        }
+        scope.launch {
+            bleSidecar.bridgeState.collect { ble ->
+                _uiState.update { it.copy(bleState = ble) }
             }
         }
         scope.launch {
@@ -186,9 +234,51 @@ class DesktopAppController(
 
     fun shutdown() {
         hotKeyManager?.stop()
-        wsServer.stop()
+        if (::bleSidecar.isInitialized) {
+            bleSidecar.stop()
+        }
+        if (::wsServer.isInitialized) {
+            wsServer.stop()
+        }
         httpClient.close()
         scope.cancel()
+    }
+
+    fun startBleScan() {
+        if (!::bleSidecar.isInitialized) return
+        if (!_uiState.value.settings.bleEnabled) {
+            updateSettings { it.copy(bleEnabled = true) }
+            bleSidecar.start()
+        }
+        bleSidecar.startScan()
+    }
+
+    fun stopBleScan() {
+        if (::bleSidecar.isInitialized) {
+            bleSidecar.stopScan()
+        }
+    }
+
+    fun connectBleDevice(device: BleDiscoveredDevice) {
+        if (::bleSidecar.isInitialized) {
+            bleSidecar.connect(device.address, device.name)
+        }
+    }
+
+    fun disconnectBleDevice() {
+        if (::bleSidecar.isInitialized) {
+            bleSidecar.disconnect()
+        }
+    }
+
+    fun setBleAutoReconnect(enabled: Boolean) {
+        updateSettings { it.copy(bleAutoReconnect = enabled) }
+    }
+
+    fun setBleEnabled(enabled: Boolean) {
+        updateSettings { it.copy(bleEnabled = enabled) }
+        if (!::bleSidecar.isInitialized) return
+        if (enabled) bleSidecar.start() else bleSidecar.stop()
     }
 
     fun openControlPanel() {
@@ -266,7 +356,9 @@ class DesktopAppController(
             return
         }
         scope.launch {
-            wsServer.sendCommand(command)
+            if (::transportCoordinator.isInitialized) {
+                transportCoordinator.sendCommand(command)
+            }
         }
     }
 

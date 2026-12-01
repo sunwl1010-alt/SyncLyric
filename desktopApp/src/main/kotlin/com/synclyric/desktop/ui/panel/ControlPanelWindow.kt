@@ -57,6 +57,8 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.rememberWindowState
 import com.synclyric.desktop.state.DesktopAppController
 import com.synclyric.desktop.state.DesktopUiState
+import com.synclyric.desktop.transport.BleDeviceKind
+import com.synclyric.desktop.transport.BleDiscoveredDevice
 import com.synclyric.desktop.ui.QrCodeGenerator
 import com.synclyric.protocol.LyricDisplayMode
 import com.synclyric.protocol.LyricFetchMode
@@ -135,9 +137,10 @@ private fun TopStatusHeader(state: DesktopUiState, controller: DesktopAppControl
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column {
+            val standbySuffix = state.connection.standbyLabel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
             Text(
                 text = if (state.connection.isConnected) {
-                    "已连接：${state.connection.clientName} (${state.connection.transportLabel})"
+                    "已连接：${state.connection.clientName} (${state.connection.transportLabel})$standbySuffix"
                 } else if (state.isDemoMode) {
                     "试听模拟模式运行中"
                 } else {
@@ -186,6 +189,8 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
                 }
             }
         }
+
+        BleConnectionCard(state = state, controller = controller)
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Row(
@@ -236,6 +241,141 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
                     Text(state.adbStatusMessage, fontSize = 13.sp, color = Color(0xFF7DD3FC))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BleConnectionCard(state: DesktopUiState, controller: DesktopAppController) {
+    val ble = state.bleState
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(
+                        DesktopIcons.Bluetooth,
+                        contentDescription = null,
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text("蓝牙 BLE 直连（iPhone 免装 App / Android 纯蓝牙）", fontWeight = FontWeight.SemiBold)
+                }
+                Text(
+                    text = if (ble.adapterAvailable) "适配器就绪" else "未检测到蓝牙适配器",
+                    fontSize = 12.sp,
+                    color = if (ble.adapterAvailable) Color(0xFF4ADE80) else Color(0xFFFBBF24)
+                )
+            }
+
+            Text(
+                text = ble.statusMessage.ifBlank { ble.adapterMessage },
+                fontSize = 13.sp,
+                color = Color(0xFFCBD5E1)
+            )
+
+            if (ble.lastError.isNotBlank()) {
+                Text(ble.lastError, fontSize = 12.sp, color = Color(0xFFFCA5A5))
+            }
+
+            ble.connectedDevice?.let { dev ->
+                val kindDesc = when (ble.connectedKind) {
+                    BleDeviceKind.IOS_AMS -> "iPhone BLE AMS"
+                    BleDeviceKind.ANDROID_SYNCLYRIC -> "Android BLE GATT"
+                    else -> "BLE 已连接"
+                }
+                Surface(
+                    color = Color(0xFF0F172A),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${dev.name} (${dev.address})", fontWeight = FontWeight.Medium, color = Color(0xFF4ADE80))
+                            Text("$kindDesc · MTU ${ble.negotiatedMtu}", fontSize = 12.sp, color = Color(0xFF94A3B8))
+                        }
+                        OutlinedButton(onClick = { controller.disconnectBleDevice() }) {
+                            Text("断开蓝牙")
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(
+                        onClick = { if (ble.isScanning) controller.stopBleScan() else controller.startBleScan() },
+                        enabled = ble.sidecarRunning && ble.adapterAvailable
+                    ) {
+                        Text(if (ble.isScanning) "停止扫描" else "扫描蓝牙设备")
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("自动重连上次设备", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                    Switch(
+                        checked = state.settings.bleAutoReconnect,
+                        onCheckedChange = { controller.setBleAutoReconnect(it) }
+                    )
+                }
+            }
+
+            if (ble.discoveredDevices.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ble.discoveredDevices.take(6).forEach { dev: BleDiscoveredDevice ->
+                        val kindLabel = when (dev.kind) {
+                            BleDeviceKind.ANDROID_SYNCLYRIC -> "Android SyncLyric"
+                            BleDeviceKind.IOS_AMS -> "iPhone AMS"
+                            BleDeviceKind.PAIRED_BLE -> "已配对蓝牙"
+                            BleDeviceKind.UNKNOWN -> "BLE 设备"
+                        }
+                        val signalText = if (dev.paired) "已配对" else "RSSI ${dev.rssi} dBm"
+                        val isCurrent = ble.connectedDevice?.address?.equals(dev.address, ignoreCase = true) == true
+                        Surface(
+                            color = Color(0xFF0F172A),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(dev.name, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                    Text(
+                                        "${dev.address} · $kindLabel · $signalText",
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF94A3B8)
+                                    )
+                                }
+                                Button(
+                                    onClick = { controller.connectBleDevice(dev) },
+                                    enabled = ble.adapterAvailable
+                                ) {
+                                    Text(if (isCurrent) "重连" else "连接")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text(
+                "iPhone 无需安装 App，先在 Windows「设置 → 蓝牙」配对后再点击扫描连接；Android 在伴侣 App 切至「蓝牙 BLE」即可免网络同步与手机代查歌词。",
+                fontSize = 12.sp,
+                color = Color(0xFF94A3B8)
+            )
         }
     }
 }

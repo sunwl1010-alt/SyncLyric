@@ -111,14 +111,12 @@ SyncLyric/
 │       └── ui/                          # 单页极简 UI (权限引导、扫码/PIN 配对、连接模式切换、状态灯)
 │
 └── win-ble-bridge/                      # [Milestone 2] Windows 原生 WinRT BLE 轻量 Sidecar
-    └── ...                              # 仅 ~300~500 行原生代码，单文件可执行程序，无额外运行时依赖
+    ├── build.ps1                        # 基于系统内置 .NET 4.8 csc.exe + WinMetadata 零依赖编译
+    └── src/                             # stdio NDJSON IPC + WinRT BLE / iOS AMS / Gzip 分包 + --mock 测试模式
 ```
 
-> **关于 Milestone 2 的 `win-ble-bridge` 语言选型说明**
-> - **方案 A：Rust (`windows` crate)**（推荐用于长期维护）：编译出约 2MB 单文件 `.exe`、常驻内存 <5MB、零运行时依赖；未来扩展 macOS 时可用同一套架构接入 CoreBluetooth。
-> - **方案 B：C# (`.NET 8 NativeAOT`)**（推荐用于极速开发）：WinRT `Windows.Devices.Bluetooth.GenericAttributeProfile` 文档和现成 AMS 参考资料最丰富，NativeAOT 同样可编译为约 5MB 单文件无依赖 `.exe`。
->
-> 由于 Sidecar 与 Kotlin 主进程完全通过 **stdio NDJSON** 解耦，Milestone 1 阶段无需提前锁定底层实现语言，进入 Milestone 2 时可按顺手程度二选一。
+> **关于 Milestone 2 的 `win-ble-bridge` 实现说明**
+> - 本工程已基于 Windows 10/11 原生 WinRT `WinMetadata` + 系统内置 `.NET Framework 4.8 csc.exe` 实现零额外 SDK 依赖编译，单文件可执行程序仅约 `51 KB`（打包进 `SyncLyric/app/resources/win-ble-bridge.exe`），并通过 **stdio NDJSON** 与 Kotlin 主进程解耦（同时提供 `--mock` 模式供自动化端到端测试）。
 
 ---
 
@@ -323,10 +321,10 @@ flowchart TD
 - [ ] **验收标准**：Android 手机连耳机播放网易云/QQ/Apple Music，Windows 电脑秒出同步双语悬浮歌词；在模拟封锁音乐域名的网络下可自动熔断并无缝通过手机代查或 LRCLIB 拿到歌词，锁定可穿透操作底层应用，快捷键可秒隐与切歌（已完成全部编码与自动化单测/集成测试，待真机实测验收）。
 
 ### Milestone 2：纯蓝牙 BLE 升级（上班免网络 + 兼容 iPhone）
-- [ ] 新建 `win-ble-bridge` 轻量原生 WinRT BLE Sidecar（stdio NDJSON 协议）
-- [ ] 实现 **iOS BLE AMS** 订阅、`EntityAttribute` 截断补拉与 `RemoteCommand` 反控（**iPhone 零装 App**）
-- [ ] 为 `:androidApp` 增加 `BluetoothGattServer` 外设模式（含 `LyricTransfer` Gzip 分包回传特征，支持纯蓝牙链路下的手机代查），实现桌面端自动在 BLE / Wi-Fi / USB 间无缝切换
-- [ ] **验收标准**：公司电脑断外网 Wi-Fi（仅内网）或手机切 5G，iPhone 与 Android 均可直接通过蓝牙稳定同步歌词与切歌，且 Android 端纯蓝牙下仍可代查并回传新歌歌词。
+- [x] 新建 `win-ble-bridge` 轻量原生 WinRT BLE Sidecar（stdio NDJSON 协议 + 零外设依赖编译 + `--mock` 端到端测试）
+- [x] 实现 **iOS BLE AMS** 加密订阅、`EntityAttribute` 截断补拉与 `RemoteCommand` 反控（**iPhone 零装 App**）
+- [x] 为 `:shared` 补充 16 字节状态二进制编解码、`BleChunkCodec`/`BleChunkReassembler`（Gzip）及 AMS 解析；为 `:androidApp` 增加 `BluetoothGattServer` 外设模式（含 `LyricTransfer` Gzip 分包回传特征与串行通知队列），实现桌面端 `TransportCoordinator` 自动在 USB / Wi-Fi / BLE 间无缝切换
+- [ ] **验收标准**：公司电脑断外网 Wi-Fi（仅内网）或手机切 5G，在配备蓝牙 BLE 适配器的 Windows 电脑上实测 iPhone 与 Android 直接通过蓝牙稳定同步歌词与切歌，且 Android 端纯蓝牙下可代查并回传新歌歌词（已完成全部编码与自动化集成测试，待搭配蓝牙适配器真机实测验收）。
 
 ### Milestone 3：体验进阶与打包分发
 - [ ] 可选升级：逐字卡拉 OK 歌词（YRC / QRC 解析与逐字渐变渲染）

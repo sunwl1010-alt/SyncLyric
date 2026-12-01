@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.synclyric.android.media.MediaBridgeRepository
+import com.synclyric.android.transport.BleGattServerTransport
 import com.synclyric.android.transport.WsClientTransport
 import com.synclyric.android.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -22,17 +23,20 @@ import kotlinx.coroutines.cancel
 class SyncForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private lateinit var transport: WsClientTransport
+    private lateinit var wsTransport: WsClientTransport
+    private lateinit var bleTransport: BleGattServerTransport
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        transport = WsClientTransport(applicationContext, serviceScope)
+        wsTransport = WsClientTransport(applicationContext, serviceScope)
+        bleTransport = BleGattServerTransport(applicationContext, serviceScope)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            transport.stop()
+            wsTransport.stop()
+            bleTransport.stop()
             MediaBridgeRepository.updateSyncStatus(running = false, connected = false, text = "已停止同步")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -42,9 +46,19 @@ class SyncForegroundService : Service() {
         val host = intent?.getStringExtra(EXTRA_HOST)?.takeIf { it.isNotBlank() } ?: "127.0.0.1"
         val port = intent?.getIntExtra(EXTRA_PORT, 18421) ?: 18421
         val pin = intent?.getStringExtra(EXTRA_PIN).orEmpty()
+        val mode = intent?.getStringExtra(EXTRA_MODE)?.takeIf { it.isNotBlank() }
+            ?: if (host == "127.0.0.1") MODE_USB else MODE_WIFI
 
-        val initialNotification = buildNotification("正在连接 $host:$port ...")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val initialText = if (mode == MODE_BLE) "正在开启蓝牙 BLE 服务..." else "正在连接 $host:$port ..."
+        val initialNotification = buildNotification(initialText)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val fgsType = if (mode == MODE_BLE && BleGattServerTransport.hasBlePermissions(this)) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
+            startForeground(NOTIFICATION_ID, initialNotification, fgsType)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
                 initialNotification,
@@ -54,17 +68,25 @@ class SyncForegroundService : Service() {
             startForeground(NOTIFICATION_ID, initialNotification)
         }
 
-        MediaBridgeRepository.updateSyncStatus(running = true, connected = false, text = "正在连接 $host:$port ...")
-        transport.start(host, port, pin) { connected, statusText ->
+        MediaBridgeRepository.updateSyncStatus(running = true, connected = false, text = initialText)
+        val statusCallback: (Boolean, String) -> Unit = { connected, statusText ->
             MediaBridgeRepository.updateSyncStatus(running = true, connected = connected, text = statusText)
             val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             mgr.notify(NOTIFICATION_ID, buildNotification(statusText))
+        }
+        if (mode == MODE_BLE) {
+            wsTransport.stop()
+            bleTransport.start(statusCallback)
+        } else {
+            bleTransport.stop()
+            wsTransport.start(host, port, pin, statusCallback)
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
-        transport.close()
+        wsTransport.close()
+        bleTransport.close()
         serviceScope.cancel()
         MediaBridgeRepository.updateSyncStatus(running = false, connected = false, text = "未连接")
         super.onDestroy()
@@ -117,9 +139,14 @@ class SyncForegroundService : Service() {
     companion object {
         const val ACTION_START = "com.synclyric.android.action.START"
         const val ACTION_STOP = "com.synclyric.android.action.STOP"
+        const val EXTRA_MODE = "extra_mode"
         const val EXTRA_HOST = "extra_host"
         const val EXTRA_PORT = "extra_port"
         const val EXTRA_PIN = "extra_pin"
+
+        const val MODE_BLE = "BLE"
+        const val MODE_WIFI = "WIFI"
+        const val MODE_USB = "USB"
 
         private const val CHANNEL_ID = "synclyric_sync"
         private const val NOTIFICATION_ID = 2001

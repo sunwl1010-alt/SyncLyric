@@ -65,6 +65,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 import com.synclyric.android.discovery.LanServerDiscovery
 import com.synclyric.android.media.MediaBridgeRepository
 import com.synclyric.android.service.SyncForegroundService
+import com.synclyric.android.transport.BleGattServerTransport
 import com.synclyric.protocol.PairingUriParser
 import com.synclyric.protocol.PlayStatus
 import android.widget.Toast
@@ -114,6 +115,12 @@ class MainActivity : ComponentActivity() {
 
 private const val DEFAULT_SERVER_PORT = 18421
 
+private enum class AndroidTransportMode {
+    BLE,
+    WIFI,
+    USB
+}
+
 @Composable
 private fun CompanionScreen(
     incomingUri: String?,
@@ -123,7 +130,15 @@ private fun CompanionScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { context.getSharedPreferences("synclyric_prefs", Context.MODE_PRIVATE) }
 
-    var useUsbMode by remember { mutableStateOf(prefs.getBoolean("use_usb", false)) }
+    val initialMode = remember {
+        val raw = prefs.getString("transport_mode", null)
+        when {
+            raw != null -> runCatching { AndroidTransportMode.valueOf(raw) }.getOrDefault(AndroidTransportMode.WIFI)
+            prefs.getBoolean("use_usb", false) -> AndroidTransportMode.USB
+            else -> AndroidTransportMode.WIFI
+        }
+    }
+    var transportMode by remember { mutableStateOf(initialMode) }
     var hostInput by remember { mutableStateOf(prefs.getString("host", "").orEmpty()) }
     val savedPortInt = prefs.getString("port", DEFAULT_SERVER_PORT.toString())?.toIntOrNull()
     val initialPortStr = if (savedPortInt != null && savedPortInt in 1024..65535) {
@@ -134,18 +149,26 @@ private fun CompanionScreen(
     var portInput by remember { mutableStateOf(initialPortStr) }
     var pinInput by remember { mutableStateOf(prefs.getString("pin", "").orEmpty()) }
 
-    fun startSyncService(targetHost: String, targetPort: Int, targetPin: String, isUsb: Boolean) {
+    fun startSyncService(
+        mode: AndroidTransportMode,
+        targetHost: String,
+        targetPort: Int,
+        targetPin: String
+    ) {
+        val isUsb = mode == AndroidTransportMode.USB
         val editor = prefs.edit()
+            .putString("transport_mode", mode.name)
             .putBoolean("use_usb", isUsb)
-            .putString("host", if (isUsb) hostInput.trim() else targetHost)
-            .putString("pin", if (isUsb) pinInput.trim() else targetPin)
-        if (!isUsb) {
+            .putString("host", if (mode == AndroidTransportMode.WIFI) targetHost else hostInput.trim())
+            .putString("pin", if (mode == AndroidTransportMode.WIFI) targetPin else pinInput.trim())
+        if (mode == AndroidTransportMode.WIFI) {
             editor.putString("port", targetPort.toString())
         }
         editor.apply()
 
         val startIntent = Intent(context, SyncForegroundService::class.java).apply {
             action = SyncForegroundService.ACTION_START
+            putExtra(SyncForegroundService.EXTRA_MODE, mode.name)
             putExtra(SyncForegroundService.EXTRA_HOST, targetHost)
             putExtra(SyncForegroundService.EXTRA_PORT, targetPort)
             putExtra(SyncForegroundService.EXTRA_PIN, targetPin)
@@ -159,13 +182,13 @@ private fun CompanionScreen(
             Toast.makeText(context, "无效的配对二维码：$raw", Toast.LENGTH_SHORT).show()
             return
         }
-        useUsbMode = false
+        transportMode = AndroidTransportMode.WIFI
         hostInput = parsed.host
         portInput = parsed.port.toString()
         pinInput = parsed.token
         MediaBridgeRepository.appendLog("扫码识别成功: ${parsed.host}:${parsed.port}")
         Toast.makeText(context, "配对成功，正在连接 ${parsed.host}:${parsed.port}", Toast.LENGTH_SHORT).show()
-        startSyncService(parsed.host, parsed.port, parsed.token, isUsb = false)
+        startSyncService(AndroidTransportMode.WIFI, parsed.host, parsed.port, parsed.token)
     }
 
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
@@ -182,11 +205,18 @@ private fun CompanionScreen(
     var hasNotifListener by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
     var ignoringBattery by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
     var hasPostNotif by remember { mutableStateOf(hasPostNotificationPermission(context)) }
+    var hasBlePerm by remember { mutableStateOf(BleGattServerTransport.hasBlePermissions(context)) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasPostNotif = granted
+    }
+
+    val blePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasBlePerm = BleGattServerTransport.hasBlePermissions(context)
     }
 
     val discovery = remember { LanServerDiscovery(context) }
@@ -199,6 +229,7 @@ private fun CompanionScreen(
                 hasNotifListener = isNotificationListenerEnabled(context)
                 ignoringBattery = isIgnoringBatteryOptimizations(context)
                 hasPostNotif = hasPostNotificationPermission(context)
+                hasBlePerm = BleGattServerTransport.hasBlePermissions(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -277,6 +308,20 @@ private fun CompanionScreen(
                         onRequest = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
                     )
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PermissionRow(
+                        title = "蓝牙广播与连接权限（纯蓝牙免网络模式）",
+                        granted = hasBlePerm,
+                        onRequest = {
+                            blePermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.BLUETOOTH_ADVERTISE,
+                                    Manifest.permission.BLUETOOTH_CONNECT
+                                )
+                            )
+                        }
+                    )
+                }
             }
         }
 
@@ -315,83 +360,113 @@ private fun CompanionScreen(
                 Text("连接电脑端", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
-                        selected = !useUsbMode,
-                        onClick = { useUsbMode = false },
+                        selected = transportMode == AndroidTransportMode.BLE,
+                        onClick = { transportMode = AndroidTransportMode.BLE },
+                        label = { Text("蓝牙 BLE") }
+                    )
+                    FilterChip(
+                        selected = transportMode == AndroidTransportMode.WIFI,
+                        onClick = { transportMode = AndroidTransportMode.WIFI },
                         label = { Text("局域网 Wi-Fi") }
                     )
                     FilterChip(
-                        selected = useUsbMode,
-                        onClick = { useUsbMode = true },
-                        label = { Text("USB 数据线 (127.0.0.1)") }
+                        selected = transportMode == AndroidTransportMode.USB,
+                        onClick = { transportMode = AndroidTransportMode.USB },
+                        label = { Text("USB 数据线") }
                     )
                 }
 
-                if (useUsbMode) {
-                    Text(
-                        "请在电脑端点击「一键配置 USB adb reverse」，即可直接连接 127.0.0.1:$DEFAULT_SERVER_PORT（固定端口，无需输入 PIN）。",
-                        fontSize = 12.sp,
-                        color = Color(0xFF7DD3FC)
-                    )
-                } else {
-                    OutlinedButton(
-                        onClick = {
-                            val options = ScanOptions().apply {
-                                setCaptureActivity(QrScanActivity::class.java)
-                                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                setPrompt("对准电脑端 SyncLyric 管理面板上的二维码")
-                                setBeepEnabled(false)
-                                setOrientationLocked(true)
-                            }
-                            scanLauncher.launch(options)
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("扫码配对电脑（一扫即连）")
-                    }
-
-                    if (discoveredServers.isNotEmpty()) {
-                        Text("局域网自动发现的电脑：", fontSize = 12.sp, color = Color(0xFF94A3B8))
-                        discoveredServers.forEach { srv ->
-                            Surface(
-                                color = Color(0xFF0F172A),
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    hostInput = srv.host
-                                    portInput = srv.port.toString()
-                                }
+                when (transportMode) {
+                    AndroidTransportMode.BLE -> {
+                        Text(
+                            "无需 Wi-Fi 与 USB 线！开启后手机作为蓝牙低功耗 (BLE) 外设广播，Windows 电脑端扫描连接后即可实时同步并支持纯蓝牙 Gzip 手机代查歌词。",
+                            fontSize = 12.sp,
+                            color = Color(0xFF7DD3FC)
+                        )
+                        if (!hasBlePerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            OutlinedButton(
+                                onClick = {
+                                    blePermissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.BLUETOOTH_ADVERTISE,
+                                            Manifest.permission.BLUETOOTH_CONNECT
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    "${srv.name} (${srv.host}:${srv.port}) — 点击填入",
-                                    modifier = Modifier.padding(10.dp),
-                                    fontSize = 13.sp,
-                                    color = Color(0xFF38BDF8)
-                                )
+                                Text("一键授予蓝牙广播与连接权限")
                             }
                         }
                     }
-                    OutlinedTextField(
-                        value = hostInput,
-                        onValueChange = { hostInput = it },
-                        label = { Text("电脑 IP 地址（如 192.168.1.20）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = portInput,
-                            onValueChange = { input ->
-                                portInput = input.filter { it.isDigit() }.take(5)
+                    AndroidTransportMode.USB -> {
+                        Text(
+                            "请在电脑端点击「一键配置 USB adb reverse」，即可直接连接 127.0.0.1:$DEFAULT_SERVER_PORT（固定端口，无需输入 PIN）。",
+                            fontSize = 12.sp,
+                            color = Color(0xFF7DD3FC)
+                        )
+                    }
+                    AndroidTransportMode.WIFI -> {
+                        OutlinedButton(
+                            onClick = {
+                                val options = ScanOptions().apply {
+                                    setCaptureActivity(QrScanActivity::class.java)
+                                    setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                    setPrompt("对准电脑端 SyncLyric 管理面板上的二维码")
+                                    setBeepEnabled(false)
+                                    setOrientationLocked(true)
+                                }
+                                scanLauncher.launch(options)
                             },
-                            label = { Text("端口") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("扫码配对电脑（一扫即连）")
+                        }
+
+                        if (discoveredServers.isNotEmpty()) {
+                            Text("局域网自动发现的电脑：", fontSize = 12.sp, color = Color(0xFF94A3B8))
+                            discoveredServers.forEach { srv ->
+                                Surface(
+                                    color = Color(0xFF0F172A),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        hostInput = srv.host
+                                        portInput = srv.port.toString()
+                                    }
+                                ) {
+                                    Text(
+                                        "${srv.name} (${srv.host}:${srv.port}) — 点击填入",
+                                        modifier = Modifier.padding(10.dp),
+                                        fontSize = 13.sp,
+                                        color = Color(0xFF38BDF8)
+                                    )
+                                }
+                            }
+                        }
                         OutlinedTextField(
-                            value = pinInput,
-                            onValueChange = { pinInput = it },
-                            label = { Text("6位配对 PIN") },
+                            value = hostInput,
+                            onValueChange = { hostInput = it },
+                            label = { Text("电脑 IP 地址（如 192.168.1.20）") },
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth()
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = portInput,
+                                onValueChange = { input ->
+                                    portInput = input.filter { it.isDigit() }.take(5)
+                                },
+                                label = { Text("端口") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = pinInput,
+                                onValueChange = { pinInput = it },
+                                label = { Text("6位配对 PIN") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
 
@@ -404,23 +479,30 @@ private fun CompanionScreen(
                                 }
                                 context.startService(stopIntent)
                             } else {
-                                val targetHost = if (useUsbMode) "127.0.0.1" else hostInput.trim()
-                                val targetPort = if (useUsbMode) {
-                                    DEFAULT_SERVER_PORT
-                                } else {
-                                    val parsed = portInput.trim().toIntOrNull()
-                                    if (parsed != null && parsed in 1024..65535) {
-                                        parsed
-                                    } else {
-                                        portInput = DEFAULT_SERVER_PORT.toString()
-                                        DEFAULT_SERVER_PORT
+                                when (transportMode) {
+                                    AndroidTransportMode.BLE -> {
+                                        startSyncService(AndroidTransportMode.BLE, "", DEFAULT_SERVER_PORT, "")
+                                    }
+                                    AndroidTransportMode.USB -> {
+                                        startSyncService(AndroidTransportMode.USB, "127.0.0.1", DEFAULT_SERVER_PORT, "")
+                                    }
+                                    AndroidTransportMode.WIFI -> {
+                                        val parsed = portInput.trim().toIntOrNull()
+                                        val targetPort = if (parsed != null && parsed in 1024..65535) {
+                                            parsed
+                                        } else {
+                                            portInput = DEFAULT_SERVER_PORT.toString()
+                                            DEFAULT_SERVER_PORT
+                                        }
+                                        startSyncService(AndroidTransportMode.WIFI, hostInput.trim(), targetPort, pinInput.trim())
                                     }
                                 }
-                                val targetPin = if (useUsbMode) "" else pinInput.trim()
-                                startSyncService(targetHost, targetPort, targetPin, isUsb = useUsbMode)
                             }
                         },
-                        enabled = syncStatus.running || useUsbMode || (hostInput.isNotBlank() && pinInput.isNotBlank()),
+                        enabled = syncStatus.running ||
+                            (transportMode == AndroidTransportMode.BLE && hasBlePerm) ||
+                            transportMode == AndroidTransportMode.USB ||
+                            (transportMode == AndroidTransportMode.WIFI && hostInput.isNotBlank() && pinInput.isNotBlank()),
                         colors = if (syncStatus.running) {
                             ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
                         } else {
@@ -428,7 +510,13 @@ private fun CompanionScreen(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(if (syncStatus.running) "停止同步" else "开始后台同步")
+                        val buttonText = when {
+                            syncStatus.running -> "停止同步"
+                            transportMode == AndroidTransportMode.BLE && !hasBlePerm -> "请先授予蓝牙权限"
+                            transportMode == AndroidTransportMode.BLE -> "开启蓝牙 BLE 后台同步"
+                            else -> "开始后台同步"
+                        }
+                        Text(buttonText)
                     }
                 }
 

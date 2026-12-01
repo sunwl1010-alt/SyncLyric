@@ -76,9 +76,9 @@ if (-not (Test-Path $distExe)) {
     throw "Release distributable not found at: $distExe"
 }
 
-$running = @(Get-Process -Name "SyncLyric" -ErrorAction SilentlyContinue)
+$running = @(Get-Process -Name "SyncLyric", "win-ble-bridge" -ErrorAction SilentlyContinue)
 if ($running.Count -gt 0) {
-    Write-Output "Stopping running SyncLyric instance(s)..."
+    Write-Output "Stopping running SyncLyric / win-ble-bridge process(es)..."
     $running | Stop-Process -Force
     Start-Sleep -Milliseconds 500
 }

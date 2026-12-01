@@ -293,6 +293,34 @@ object DesktopIcons {
         }
     }
 
+    val Bluetooth: ImageVector by lazy {
+        icon("Bluetooth", PathFillType.EvenOdd) {
+            moveTo(17.71f, 7.71f)
+            lineTo(12f, 2f)
+            horizontalLineTo(11f)
+            verticalLineTo(9.59f)
+            lineTo(6.41f, 5f)
+            lineTo(5f, 6.41f)
+            lineTo(10.59f, 12f)
+            lineTo(5f, 17.59f)
+            lineTo(6.41f, 19f)
+            lineTo(11f, 14.41f)
+            verticalLineTo(22f)
+            horizontalLineTo(12f)
+            lineTo(17.71f, 16.29f)
+            lineTo(13.41f, 12f)
+            close()
+            moveTo(13f, 5.83f)
+            lineTo(14.88f, 7.71f)
+            lineTo(13f, 9.59f)
+            close()
+            moveTo(14.88f, 16.29f)
+            lineTo(13f, 18.17f)
+            verticalLineTo(14.41f)
+            close()
+        }
+    }
+
     val VolumeDown: ImageVector by lazy {
         icon("VolumeDown") {
             moveTo(18.5f, 12f)

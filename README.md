@@ -15,15 +15,20 @@
 
 - [x] 完成产品需求、通信协议、核心同步算法、Win32 悬浮窗机制与三阶段路线图设计
 - [x] **Milestone 1**（代码与自动化测试已完成，待真机实测验收）：初始化 KMP 工程并打通 Android + Windows（WebSocket / USB）完整闭环
-- [ ] **Milestone 2**：接入 `win-ble-bridge` 实现 Android BLE GATT 与 iOS BLE AMS 免装同步
+- [x] **Milestone 2**（代码与自动化测试已完成，待搭载蓝牙适配器真机实测验收）：接入 `win-ble-bridge` WinRT Sidecar、iOS BLE AMS、Android `BluetoothGattServer`（Gzip 歌词分包回传）及 BLE / Wi-Fi / USB 自动无缝故障切换
 - [ ] **Milestone 3**：逐字歌词进阶、外观预设与安装包分发
 
 ## 本地运行与打包
 
-- **一键构建并免管理员安装 / 覆盖升级桌面端**（推荐办公电脑 / 非管理员账户使用，默认安装到 `D:\SyncLyric` 并自动创建桌面与开始菜单快捷方式，彻底绕开 MSI 的 `D:\Config.Msi` 权限报错）：
+- **一键构建并免管理员安装 / 覆盖升级桌面端**（推荐办公电脑 / 非管理员账户使用，默认安装到 `D:\SyncLyric` 并自动编译内置 `win-ble-bridge.exe`、创建桌面与开始菜单快捷方式，彻底绕开 MSI 的 `D:\Config.Msi` 权限报错）：
   ```powershell
   .\scripts\install-desktop.ps1 -Build
   ```
+- **单独编译原生 WinRT 蓝牙 BLE Sidecar**（基于 Windows 系统内置 `.NET 4.8 csc.exe` + `WinMetadata`，无需安装额外 SDK）：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\win-ble-bridge\build.ps1
+  ```
+  生成路径：`win-ble-bridge/bin/win-ble-bridge.exe`（构建桌面端时会自动打包至 `app/resources/win-ble-bridge.exe`）
 - **打包 ProGuard 瘦身版标准 Windows 安装包 `.exe`**（适合有管理员权限的环境分发使用）：
   ```powershell
   .\gradlew.bat :desktopApp:packageReleaseExe

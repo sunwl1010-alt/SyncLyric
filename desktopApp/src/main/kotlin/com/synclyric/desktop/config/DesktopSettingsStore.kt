@@ -20,7 +20,11 @@ data class DesktopSettings(
     val fetchMode: LyricFetchMode = LyricFetchMode.AUTO_FALLBACK,
     val offlineLrcDir: String = "",
     val pairingToken: String = generateDefaultPin(),
-    val serverPort: Int = 18421
+    val serverPort: Int = 18421,
+    val bleEnabled: Boolean = true,
+    val bleAutoReconnect: Boolean = true,
+    val lastBleDeviceAddress: String = "",
+    val lastBleDeviceName: String = ""
 ) {
     companion object {
         fun generateDefaultPin(): String = Random.nextInt(100_000, 999_999).toString()
