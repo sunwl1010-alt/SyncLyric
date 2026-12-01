@@ -8,10 +8,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -29,6 +33,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -37,8 +42,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,6 +64,9 @@ import com.synclyric.android.discovery.LanServerDiscovery
 import com.synclyric.android.media.MediaBridgeRepository
 import com.synclyric.android.service.SyncForegroundService
 import com.synclyric.protocol.PlayStatus
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import java.util.Locale
 
 private val AndroidDarkColors = darkColorScheme(
     primary = Color(0xFF38BDF8),
@@ -69,6 +79,10 @@ private val AndroidDarkColors = darkColorScheme(
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(colorScheme = AndroidDarkColors) {
@@ -125,9 +139,34 @@ private fun CompanionScreen() {
     val syncStatus by MediaBridgeRepository.syncStatus.collectAsState()
     val logs by MediaBridgeRepository.logs.collectAsState()
 
+    var displayPositionMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(currentState, currentTrack) {
+        val st = currentState
+        val dur = currentTrack?.durationMs ?: 0L
+        if (st == null) {
+            displayPositionMs = 0L
+            return@LaunchedEffect
+        }
+        fun computeLivePosition(): Long {
+            val raw = if (st.status == PlayStatus.PLAYING && st.capturedAtMonoMs > 0L) {
+                val elapsed = (SystemClock.elapsedRealtime() - st.capturedAtMonoMs).coerceAtLeast(0L)
+                st.positionMs + (elapsed * st.playbackRate).toLong()
+            } else {
+                st.positionMs
+            }
+            return if (dur > 0L) raw.coerceIn(0L, dur) else raw.coerceAtLeast(0L)
+        }
+        displayPositionMs = computeLivePosition()
+        while (isActive && st.status == PlayStatus.PLAYING) {
+            delay(500L)
+            displayPositionMs = computeLivePosition()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -169,7 +208,7 @@ private fun CompanionScreen() {
 
         // 2. Live captured media
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("本机媒体捕获状态", fontWeight = FontWeight.SemiBold)
                 if (currentTrack == null) {
                     Text("暂未检测到正在播放的音乐（打开网易云/QQ/Apple Music 播放任意歌曲即可）", fontSize = 13.sp, color = Color(0xFF94A3B8))
@@ -180,11 +219,18 @@ private fun CompanionScreen() {
                         PlayStatus.PAUSED -> "已暂停"
                         else -> "已停止"
                     }
+                    val durationMs = currentTrack?.durationMs ?: 0L
                     Text(
-                        "$statusLabel · 进度 ${(currentState?.positionMs ?: 0L) / 1000}s / ${(currentTrack?.durationMs ?: 0L) / 1000}s",
+                        "$statusLabel · ${formatTimeMs(displayPositionMs)} / ${formatTimeMs(durationMs)}",
                         fontSize = 12.sp,
                         color = Color(0xFF94A3B8)
                     )
+                    if (durationMs > 0L) {
+                        LinearProgressIndicator(
+                            progress = { (displayPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(4.dp)
+                        )
+                    }
                 }
             }
         }
@@ -364,4 +410,11 @@ private fun hasPostNotificationPermission(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
     return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
         PackageManager.PERMISSION_GRANTED
+}
+
+private fun formatTimeMs(ms: Long): String {
+    val totalSec = (ms / 1_000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return String.format(Locale.US, "%02d:%02d", min, sec)
 }
