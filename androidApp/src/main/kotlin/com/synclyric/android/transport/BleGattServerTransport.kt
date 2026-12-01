@@ -32,6 +32,7 @@ import com.synclyric.lyrics.providers.QQMusicLyricProvider
 import com.synclyric.platform.createDefaultHttpClient
 import com.synclyric.protocol.BleChunkCodec
 import com.synclyric.protocol.BleChunkReassembler
+import com.synclyric.protocol.BleNotificationAckTracker
 import com.synclyric.protocol.BlePlaybackStateCodec
 import com.synclyric.protocol.BleRemoteCommandCodec
 import com.synclyric.protocol.BleUuids
@@ -39,18 +40,19 @@ import com.synclyric.protocol.PlayStatus
 import com.synclyric.protocol.PlaybackState
 import com.synclyric.protocol.TrackMetadata
 import com.synclyric.storage.AndroidSqliteLyricCacheStore
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 @SuppressLint("MissingPermission")
@@ -62,6 +64,15 @@ class BleGattServerTransport(
         val device: BluetoothDevice,
         val characteristic: BluetoothGattCharacteristic,
         val payload: ByteArray
+    )
+
+    private data class PendingAdvertisingConfig(
+        val advertiser: BluetoothLeAdvertiser,
+        val settings: AdvertiseSettings,
+        val data: AdvertiseData,
+        val scanResponse: AdvertiseData,
+        val callback: AdvertiseCallback,
+        val started: AtomicBoolean = AtomicBoolean(false)
     )
 
     private val httpClient = createDefaultHttpClient()
@@ -82,10 +93,13 @@ class BleGattServerTransport(
 
     private val stateSeq = AtomicInteger(1)
     private val transferIdGen = AtomicInteger(1)
+    private val ackTracker = BleNotificationAckTracker()
 
     private var gattServer: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
     private var advertiseCallback: AdvertiseCallback? = null
+    @Volatile
+    private var pendingAdvertising: PendingAdvertisingConfig? = null
 
     private var trackCharacteristic: BluetoothGattCharacteristic? = null
     private var stateCharacteristic: BluetoothGattCharacteristic? = null
@@ -93,14 +107,15 @@ class BleGattServerTransport(
     private var lyricCharacteristic: BluetoothGattCharacteristic? = null
 
     private var sessionJob: Job? = null
-    private var notifyChannel: Channel<NotifyItem>? = null
-    @Volatile
-    private var inFlightAck: CompletableDeferred<Unit>? = null
+    private var reliableChannel: Channel<NotifyItem>? = null
+    private var stateChannel: Channel<NotifyItem>? = null
+
     @Volatile
     private var statusCallback: ((Boolean, String) -> Unit)? = null
 
     fun start(onStatusChanged: (Boolean, String) -> Unit) {
         stop()
+        val generation = ackTracker.resetAll(BluetoothGatt.GATT_FAILURE)
         statusCallback = onStatusChanged
 
         if (!hasBlePermissions(context)) {
@@ -174,28 +189,23 @@ class BleGattServerTransport(
         remoteCharacteristic = remoteChar
         lyricCharacteristic = lyricChar
 
-        val channel = Channel<NotifyItem>(Channel.BUFFERED)
-        notifyChannel = channel
+        val reliableCh = Channel<NotifyItem>(capacity = 512)
+        val stateCh = Channel<NotifyItem>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        reliableChannel = reliableCh
+        stateChannel = stateCh
 
-        val server = bluetoothManager.openGattServer(context, createGattCallback())
+        val server = bluetoothManager.openGattServer(context, createGattCallback(generation))
         if (server == null) {
-            channel.close()
-            notifyChannel = null
+            reliableCh.close()
+            stateCh.close()
+            reliableChannel = null
+            stateChannel = null
             onStatusChanged(false, "无法创建系统 BLE GATT 服务端")
             MediaBridgeRepository.appendLog("BLE 启动失败：openGattServer 返回 null")
             return
         }
         gattServer = server
 
-        val service = BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY).apply {
-            addCharacteristic(trackChar)
-            addCharacteristic(stateChar)
-            addCharacteristic(remoteChar)
-            addCharacteristic(lyricChar)
-        }
-        server.addService(service)
-
-        advertiser = leAdvertiser
         val advSettings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
@@ -212,32 +222,73 @@ class BleGattServerTransport(
 
         val advCb = object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+                if (!ackTracker.isCurrent(generation)) return
                 onStatusChanged(false, "BLE 广播中（请在电脑端点击扫描蓝牙连接）")
                 MediaBridgeRepository.appendLog("已开启 BLE GATT 广播，等待电脑端连接")
             }
 
             override fun onStartFailure(errorCode: Int) {
+                if (!ackTracker.isCurrent(generation)) return
                 onStatusChanged(false, "BLE 广播启动失败 (code=$errorCode)")
                 MediaBridgeRepository.appendLog("BLE 广播失败: errorCode=$errorCode")
             }
         }
+        advertiser = leAdvertiser
         advertiseCallback = advCb
-        runCatching {
-            leAdvertiser.startAdvertising(advSettings, advData, scanResponse, advCb)
-        }.onFailure { t ->
-            onStatusChanged(false, "BLE 广播异常: ${t.message}")
-            MediaBridgeRepository.appendLog("BLE 广播异常: ${t.message}")
+        pendingAdvertising = PendingAdvertisingConfig(
+            advertiser = leAdvertiser,
+            settings = advSettings,
+            data = advData,
+            scanResponse = scanResponse,
+            callback = advCb
+        )
+
+        val service = BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY).apply {
+            addCharacteristic(trackChar)
+            addCharacteristic(stateChar)
+            addCharacteristic(remoteChar)
+            addCharacteristic(lyricChar)
+        }
+        if (!server.addService(service)) {
+            onStatusChanged(false, "BLE GATT 服务添加被系统拒绝")
+            MediaBridgeRepository.appendLog("BLE 启动失败：addService 返回 false")
+            stop()
+            return
         }
 
         sessionJob = scope.launch(Dispatchers.IO) {
             val senderJob = launch {
-                for (item in channel) {
-                    sendNotificationSerialized(server, item)
+                var reliableOpen = true
+                var stateOpen = true
+                while (isActive && (reliableOpen || stateOpen)) {
+                    val nextItem = select<NotifyItem?> {
+                        if (reliableOpen) {
+                            reliableCh.onReceiveCatching { res ->
+                                if (res.isClosed) {
+                                    reliableOpen = false
+                                    null
+                                } else {
+                                    res.getOrNull()
+                                }
+                            }
+                        }
+                        if (stateOpen) {
+                            stateCh.onReceiveCatching { res ->
+                                if (res.isClosed) {
+                                    stateOpen = false
+                                    null
+                                } else {
+                                    res.getOrNull()
+                                }
+                            }
+                        }
+                    } ?: continue
+                    sendNotificationSerialized(server, generation, nextItem)
                 }
             }
 
             val trackJob = launch {
-                MediaBridgeRepository.currentTrack.collectLatest { track ->
+                MediaBridgeRepository.currentTrack.collect { track ->
                     if (track != null) {
                         broadcastTrackToSubscribers(track)
                     }
@@ -245,7 +296,7 @@ class BleGattServerTransport(
             }
 
             val stateJob = launch {
-                MediaBridgeRepository.currentState.collectLatest { st ->
+                MediaBridgeRepository.currentState.collect { st ->
                     if (st != null) {
                         broadcastStateToSubscribers(st)
                     }
@@ -270,14 +321,16 @@ class BleGattServerTransport(
     }
 
     fun stop() {
+        ackTracker.resetAll(BluetoothGatt.GATT_FAILURE)
+        pendingAdvertising = null
+
         sessionJob?.cancel()
         sessionJob = null
 
-        inFlightAck?.complete(Unit)
-        inFlightAck = null
-
-        notifyChannel?.close()
-        notifyChannel = null
+        reliableChannel?.close()
+        reliableChannel = null
+        stateChannel?.close()
+        stateChannel = null
 
         val cb = advertiseCallback
         advertiseCallback = null
@@ -303,8 +356,32 @@ class BleGattServerTransport(
         httpClient.close()
     }
 
-    private fun createGattCallback(): BluetoothGattServerCallback = object : BluetoothGattServerCallback() {
+    private fun createGattCallback(generation: Long): BluetoothGattServerCallback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            if (!ackTracker.isCurrent(generation) || service.uuid != SERVICE_UUID) return
+            val pending = pendingAdvertising ?: return
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                statusCallback?.invoke(false, "BLE GATT 服务注册失败 (status=$status)")
+                MediaBridgeRepository.appendLog("BLE GATT onServiceAdded 失败: status=$status")
+                return
+            }
+            if (pending.started.compareAndSet(false, true)) {
+                runCatching {
+                    pending.advertiser.startAdvertising(
+                        pending.settings,
+                        pending.data,
+                        pending.scanResponse,
+                        pending.callback
+                    )
+                }.onFailure { t ->
+                    statusCallback?.invoke(false, "BLE 广播异常: ${t.message}")
+                    MediaBridgeRepository.appendLog("BLE 广播异常: ${t.message}")
+                }
+            }
+        }
+
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            if (!ackTracker.isCurrent(generation)) return
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connectedDevices[device.address] = device
                 deviceMtus.putIfAbsent(device.address, 23)
@@ -312,6 +389,7 @@ class BleGattServerTransport(
                 statusCallback?.invoke(true, "已通过蓝牙 BLE 连接 $name")
                 MediaBridgeRepository.appendLog("BLE 已连接电脑: $name (${device.address})")
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                ackTracker.onDeviceDisconnected(generation, device.address, BluetoothGatt.GATT_FAILURE)
                 connectedDevices.remove(device.address)
                 deviceMtus.remove(device.address)
                 lyricReqReassemblers.remove(device.address)
@@ -324,6 +402,7 @@ class BleGattServerTransport(
         }
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+            if (!ackTracker.isCurrent(generation)) return
             deviceMtus[device.address] = mtu.coerceAtLeast(23)
             MediaBridgeRepository.appendLog("BLE MTU 协商完成: $mtu")
         }
@@ -334,6 +413,7 @@ class BleGattServerTransport(
             offset: Int,
             characteristic: BluetoothGattCharacteristic
         ) {
+            if (!ackTracker.isCurrent(generation)) return
             val bytes = when (characteristic.uuid) {
                 TRACK_CHAR_UUID -> {
                     val track = MediaBridgeRepository.currentTrack.value
@@ -370,8 +450,9 @@ class BleGattServerTransport(
             offset: Int,
             value: ByteArray?
         ) {
+            if (!ackTracker.isCurrent(generation)) return
             if (characteristic.uuid == REMOTE_CHAR_UUID && value != null && value.isNotEmpty()) {
-                handleRemoteWrite(device, value)
+                handleRemoteWrite(generation, device, value)
             }
             if (responseNeeded) {
                 runCatching {
@@ -386,6 +467,7 @@ class BleGattServerTransport(
             offset: Int,
             descriptor: BluetoothGattDescriptor
         ) {
+            if (!ackTracker.isCurrent(generation)) return
             val payload = if (descriptor.uuid == CCCD_UUID) {
                 val enabled = subscriptions[descriptor.characteristic.uuid]?.containsKey(device.address) == true
                 if (enabled) BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
@@ -413,6 +495,7 @@ class BleGattServerTransport(
             offset: Int,
             value: ByteArray?
         ) {
+            if (!ackTracker.isCurrent(generation)) return
             if (descriptor.uuid == CCCD_UUID) {
                 val charUuid = descriptor.characteristic.uuid
                 val map = subscriptions.getOrPut(charUuid) { ConcurrentHashMap() }
@@ -433,7 +516,7 @@ class BleGattServerTransport(
                 }
 
                 if (enableNotify) {
-                    pushInitialSnapshotOnSubscribe(device, charUuid)
+                    pushInitialSnapshotOnSubscribe(generation, device, charUuid)
                 }
             } else if (responseNeeded) {
                 runCatching {
@@ -443,40 +526,45 @@ class BleGattServerTransport(
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
-            inFlightAck?.complete(Unit)
+            ackTracker.onNotificationSent(generation, device.address, status)
         }
     }
 
-    private fun pushInitialSnapshotOnSubscribe(device: BluetoothDevice, charUuid: UUID) {
-        val channel = notifyChannel ?: return
+    private fun pushInitialSnapshotOnSubscribe(generation: Long, device: BluetoothDevice, charUuid: UUID) {
         when (charUuid) {
             TRACK_CHAR_UUID -> {
                 val char = trackCharacteristic ?: return
+                val ch = reliableChannel ?: return
                 val track = MediaBridgeRepository.currentTrack.value ?: return
-                val mtu = deviceMtus[device.address] ?: 23
-                val tid = transferIdGen.getAndIncrement()
-                for (chunk in BleChunkCodec.encodeTrackChunks(track, tid, mtu)) {
-                    channel.trySend(NotifyItem(device, char, chunk))
+                scope.launch(Dispatchers.IO) {
+                    if (!ackTracker.isCurrent(generation)) return@launch
+                    val mtu = deviceMtus[device.address] ?: 23
+                    val tid = transferIdGen.getAndIncrement()
+                    for (chunk in BleChunkCodec.encodeTrackChunks(track, tid, mtu)) {
+                        runCatching { ch.send(NotifyItem(device, char, chunk)) }.getOrNull() ?: break
+                    }
                 }
             }
             STATE_CHAR_UUID -> {
                 val char = stateCharacteristic ?: return
                 val state = MediaBridgeRepository.currentState.value ?: return
-                channel.trySend(NotifyItem(device, char, encodeLiveStateFrame(state)))
+                stateChannel?.trySend(NotifyItem(device, char, encodeLiveStateFrame(state)))
             }
         }
     }
 
-    private fun handleRemoteWrite(device: BluetoothDevice, value: ByteArray) {
+    private fun handleRemoteWrite(generation: Long, device: BluetoothDevice, value: ByteArray) {
         if (value[0] == BleRemoteCommandCodec.OP_LYRIC_REQ) {
             val reassembler = lyricReqReassemblers.getOrPut(device.address) { BleChunkReassembler() }
             val completeBytes = reassembler.accept(value.copyOfRange(1, value.size)) ?: return
             val req = BleChunkCodec.decodeLyricRequest(completeBytes) ?: return
             scope.launch(Dispatchers.IO) {
+                if (!ackTracker.isCurrent(generation)) return@launch
                 MediaBridgeRepository.appendLog("收到蓝牙代查歌词请求: ${req.title}")
                 val payload = aggregator.fetchForRemoteRequest(req)
+                if (!ackTracker.isCurrent(generation)) return@launch
                 val lyricChar = lyricCharacteristic ?: return@launch
-                val channel = notifyChannel ?: return@launch
+                val channel = reliableChannel ?: return@launch
                 val subscribers = subscriptions[LYRIC_CHAR_UUID]?.values.orEmpty().ifEmpty {
                     listOf(device)
                 }
@@ -485,7 +573,7 @@ class BleGattServerTransport(
                     val tid = transferIdGen.getAndIncrement()
                     val chunks = BleChunkCodec.encodeLyricPayloadChunks(payload, tid, mtu)
                     for (chunk in chunks) {
-                        channel.send(NotifyItem(sub, lyricChar, chunk))
+                        runCatching { channel.send(NotifyItem(sub, lyricChar, chunk)) }
                     }
                 }
                 MediaBridgeRepository.appendLog(
@@ -502,22 +590,22 @@ class BleGattServerTransport(
         }
     }
 
-    private fun broadcastTrackToSubscribers(track: TrackMetadata) {
+    private suspend fun broadcastTrackToSubscribers(track: TrackMetadata) {
         val char = trackCharacteristic ?: return
-        val channel = notifyChannel ?: return
+        val channel = reliableChannel ?: return
         val subscribers = subscriptions[TRACK_CHAR_UUID]?.values.orEmpty()
         for (device in subscribers) {
             val mtu = deviceMtus[device.address] ?: 23
             val tid = transferIdGen.getAndIncrement()
             for (chunk in BleChunkCodec.encodeTrackChunks(track, tid, mtu)) {
-                channel.trySend(NotifyItem(device, char, chunk))
+                runCatching { channel.send(NotifyItem(device, char, chunk)) }.getOrNull() ?: break
             }
         }
     }
 
     private fun broadcastStateToSubscribers(state: PlaybackState) {
         val char = stateCharacteristic ?: return
-        val channel = notifyChannel ?: return
+        val channel = stateChannel ?: return
         val frame16 = encodeLiveStateFrame(state)
         val subscribers = subscriptions[STATE_CHAR_UUID]?.values.orEmpty()
         for (device in subscribers) {
@@ -538,10 +626,14 @@ class BleGattServerTransport(
         )
     }
 
-    private suspend fun sendNotificationSerialized(server: BluetoothGattServer, item: NotifyItem) {
-        if (!hasBlePermissions(context)) return
-        val ack = CompletableDeferred<Unit>()
-        inFlightAck = ack
+    private suspend fun sendNotificationSerialized(
+        server: BluetoothGattServer,
+        generation: Long,
+        item: NotifyItem
+    ): Boolean {
+        if (!hasBlePermissions(context) || !ackTracker.isCurrent(generation)) return false
+        val deviceAddress = item.device.address
+        val deferred = ackTracker.beginWait(generation, deviceAddress) ?: return false
 
         val started = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -555,14 +647,17 @@ class BleGattServerTransport(
             }
         }.getOrDefault(false)
 
-        if (started) {
-            withTimeoutOrNull(1_500L) { ack.await() }
-        } else {
-            ack.complete(Unit)
+        if (!started) {
+            ackTracker.onNotificationSent(generation, deviceAddress, BluetoothGatt.GATT_FAILURE)
+            return false
         }
-        if (inFlightAck === ack) {
-            inFlightAck = null
+
+        val status = withTimeoutOrNull(1_500L) { deferred.await() }
+        if (status == null) {
+            ackTracker.onTimeout(generation, deviceAddress, deferred)
+            return false
         }
+        return status == BluetoothGatt.GATT_SUCCESS
     }
 
     private fun sliceAtOffset(source: ByteArray, offset: Int): ByteArray {

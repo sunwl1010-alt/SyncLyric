@@ -42,6 +42,7 @@ class TransportCoordinator(
     private val onActiveState: (PlaybackState) -> Unit
 ) {
     private val lock = Any()
+    private val deliveryLock = Any()
 
     private var wsInfo = ServerConnectionInfo()
     private var bleInfo = BleConnectionSnapshot()
@@ -55,89 +56,91 @@ class TransportCoordinator(
     val connectionInfo: StateFlow<UnifiedConnectionInfo> = _connectionInfo.asStateFlow()
 
     fun onWsConnectionChanged(info: ServerConnectionInfo) {
-        var replayTrack: TrackMetadata? = null
-        var replayState: PlaybackState? = null
-        val updated: UnifiedConnectionInfo
-
-        synchronized(lock) {
+        val activeKindChanged = synchronized(lock) {
             val oldKind = _connectionInfo.value.activeKind
             wsInfo = info
             if (!info.isConnected) {
                 lastWsTrack = null
                 lastWsState = null
             }
-            updated = recomputeConnectionLocked()
-            if (updated.activeKind != oldKind) {
-                val pair = currentReplayForKindLocked(updated.activeKind)
-                replayTrack = pair.first
-                replayState = pair.second
-            }
+            val updated = recomputeConnectionLocked()
+            _connectionInfo.value = updated
+            updated.activeKind != oldKind
         }
-
-        _connectionInfo.value = updated
-        replayTrack?.let(onActiveTrack)
-        replayState?.let(onActiveState)
+        if (activeKindChanged) {
+            deliverLatestActiveSnapshot()
+        }
     }
 
     fun onBleConnectionChanged(info: BleConnectionSnapshot) {
-        var replayTrack: TrackMetadata? = null
-        var replayState: PlaybackState? = null
-        val updated: UnifiedConnectionInfo
-
-        synchronized(lock) {
+        val activeKindChanged = synchronized(lock) {
             val oldKind = _connectionInfo.value.activeKind
             bleInfo = info
             if (!info.connected) {
                 lastBleTrack = null
                 lastBleState = null
             }
-            updated = recomputeConnectionLocked()
-            if (updated.activeKind != oldKind) {
-                val pair = currentReplayForKindLocked(updated.activeKind)
-                replayTrack = pair.first
-                replayState = pair.second
-            }
+            val updated = recomputeConnectionLocked()
+            _connectionInfo.value = updated
+            updated.activeKind != oldKind
         }
-
-        _connectionInfo.value = updated
-        replayTrack?.let(onActiveTrack)
-        replayState?.let(onActiveState)
+        if (activeKindChanged) {
+            deliverLatestActiveSnapshot()
+        }
     }
 
     fun onWsTrack(track: TrackMetadata) {
-        val forward = synchronized(lock) {
-            lastWsTrack = track
-            val active = _connectionInfo.value.activeKind
-            active == ActiveTransportKind.USB || active == ActiveTransportKind.WIFI
+        synchronized(deliveryLock) {
+            val forward = synchronized(lock) {
+                lastWsTrack = track
+                val active = _connectionInfo.value.activeKind
+                active == ActiveTransportKind.USB || active == ActiveTransportKind.WIFI
+            }
+            if (forward) onActiveTrack(track)
         }
-        if (forward) onActiveTrack(track)
     }
 
     fun onWsState(state: PlaybackState) {
-        val forward = synchronized(lock) {
-            lastWsState = state
-            val active = _connectionInfo.value.activeKind
-            active == ActiveTransportKind.USB || active == ActiveTransportKind.WIFI
+        synchronized(deliveryLock) {
+            val forward = synchronized(lock) {
+                lastWsState = state
+                val active = _connectionInfo.value.activeKind
+                active == ActiveTransportKind.USB || active == ActiveTransportKind.WIFI
+            }
+            if (forward) onActiveState(state)
         }
-        if (forward) onActiveState(state)
     }
 
     fun onBleTrack(track: TrackMetadata) {
-        val forward = synchronized(lock) {
-            lastBleTrack = track
-            val active = _connectionInfo.value.activeKind
-            active == ActiveTransportKind.BLE_ANDROID || active == ActiveTransportKind.BLE_IOS
+        synchronized(deliveryLock) {
+            val forward = synchronized(lock) {
+                lastBleTrack = track
+                val active = _connectionInfo.value.activeKind
+                active == ActiveTransportKind.BLE_ANDROID || active == ActiveTransportKind.BLE_IOS
+            }
+            if (forward) onActiveTrack(track)
         }
-        if (forward) onActiveTrack(track)
     }
 
     fun onBleState(state: PlaybackState) {
-        val forward = synchronized(lock) {
-            lastBleState = state
-            val active = _connectionInfo.value.activeKind
-            active == ActiveTransportKind.BLE_ANDROID || active == ActiveTransportKind.BLE_IOS
+        synchronized(deliveryLock) {
+            val forward = synchronized(lock) {
+                lastBleState = state
+                val active = _connectionInfo.value.activeKind
+                active == ActiveTransportKind.BLE_ANDROID || active == ActiveTransportKind.BLE_IOS
+            }
+            if (forward) onActiveState(state)
         }
-        if (forward) onActiveState(state)
+    }
+
+    private fun deliverLatestActiveSnapshot() {
+        synchronized(deliveryLock) {
+            val (track, state) = synchronized(lock) {
+                currentReplayForKindLocked(_connectionInfo.value.activeKind)
+            }
+            track?.let(onActiveTrack)
+            state?.let(onActiveState)
+        }
     }
 
     suspend fun sendCommand(command: RemoteCommand): Boolean {

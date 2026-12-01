@@ -3,6 +3,7 @@ package com.synclyric.desktop
 import com.synclyric.desktop.transport.WsPlaybackServer
 import com.synclyric.platform.createDefaultHttpClient
 import com.synclyric.protocol.LyricFetchRequest
+import com.synclyric.protocol.LyricPayload
 import com.synclyric.protocol.PlayStatus
 import com.synclyric.protocol.PlaybackState
 import com.synclyric.protocol.RemoteCommand
@@ -18,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -26,6 +28,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
 
 class WsProtocolIntegrationTest {
 
@@ -121,5 +124,123 @@ class WsProtocolIntegrationTest {
             server.stop()
             testScope.cancel()
         }
+    }
+
+    @Test
+    fun `replaced session cannot submit track, state, or lyric response to pollute active session`() = runBlocking {
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val receivedTracks = CopyOnWriteArrayList<String>()
+        val receivedPositions = CopyOnWriteArrayList<Long>()
+        val activeConnected = CompletableDeferred<Unit>()
+        val activeTrackSeen = CompletableDeferred<Unit>()
+        val oldReadyToPollute = CompletableDeferred<Unit>()
+
+        val server = WsPlaybackServer(
+            scope = testScope,
+            portProvider = { 0 },
+            pairingTokenProvider = { "123456" },
+            onTrackReceived = { tr ->
+                receivedTracks.add(tr.title)
+                if (tr.title == "新曲目") activeTrackSeen.complete(Unit)
+            },
+            onStateReceived = { st -> receivedPositions.add(st.positionMs) },
+            advertiseMdns = false
+        )
+
+        val port = server.start()
+        val clientA = createDefaultHttpClient()
+        val clientB = createDefaultHttpClient()
+        try {
+            val clientAStarted = CompletableDeferred<Unit>()
+            val jobA = testScope.launch {
+                runCatching {
+                    clientA.webSocket(host = "127.0.0.1", port = port, path = "/ws") {
+                        send(Frame.Text(WireJson.encodeToString<WireMessage>(WireMessage.Hello("OldPhone", "123456"))))
+                        withTimeout(5_000L) { incoming.receive() }
+                        clientAStarted.complete(Unit)
+                        activeConnected.await()
+                        oldReadyToPollute.await()
+                        // Attempt to send stale frames right after Client B took over
+                        send(Frame.Text(WireJson.encodeToString<WireMessage>(WireMessage.TrackFrame(1, "旧歌污染", "OldArtist"))))
+                        send(Frame.Text(WireJson.encodeToString<WireMessage>(WireMessage.StateFrame(2, PlayStatus.PLAYING, 999_999L, 1.0f))))
+                        send(
+                            Frame.Text(
+                                WireJson.encodeToString<WireMessage>(
+                                    WireMessage.LyricResFrame("req-shared", "k", "fake", "[00:01.00]旧连接污染")
+                                )
+                            )
+                        )
+                        delay(400L)
+                    }
+                }
+            }
+
+            withTimeout(5_000L) { clientAStarted.await() }
+
+            val lyricFromB = CompletableDeferred<LyricPayload?>()
+            val jobB = testScope.launch {
+                clientB.webSocket(host = "127.0.0.1", port = port, path = "/ws") {
+                    send(Frame.Text(WireJson.encodeToString<WireMessage>(WireMessage.Hello("NewPhone", "123456"))))
+                    withTimeout(5_000L) { incoming.receive() }
+                    activeConnected.complete(Unit)
+                    oldReadyToPollute.complete(Unit)
+                    delay(150L)
+
+                    send(Frame.Text(WireJson.encodeToString<WireMessage>(WireMessage.TrackFrame(1, "新曲目", "NewArtist"))))
+                    send(Frame.Text(WireJson.encodeToString<WireMessage>(WireMessage.StateFrame(2, PlayStatus.PLAYING, 1_234L, 1.0f))))
+
+                    val f = withTimeout(5_000L) { incoming.receive() as Frame.Text }
+                    val req = WireJson.decodeFromString<WireMessage>(f.readText()) as WireMessage.LyricReqFrame
+                    send(
+                        Frame.Text(
+                            WireJson.encodeToString<WireMessage>(
+                                WireMessage.LyricResFrame(req.requestId, req.trackKey, "netease", "[00:02.00]新连接正确歌词")
+                            )
+                        )
+                    )
+                    delay(200L)
+                }
+            }
+
+            withTimeout(8_000L) { activeTrackSeen.await() }
+            val payload = server.requestLyricsFromPhone(
+                LyricFetchRequest("req-shared", "k", "新曲目", "NewArtist", 200_000L),
+                timeoutMs = 5_000L
+            )
+            lyricFromB.complete(payload)
+
+            assertNotNull(payload)
+            assertEquals("netease", payload!!.provider)
+            assertEquals("[00:02.00]新连接正确歌词", payload.lrcContent)
+            assertTrue("Stale track polluted active session: $receivedTracks", !receivedTracks.contains("旧歌污染"))
+            assertTrue("Stale state polluted active session: $receivedPositions", !receivedPositions.contains(999_999L))
+
+            jobB.cancel()
+            jobA.cancel()
+        } finally {
+            clientA.close()
+            clientB.close()
+            server.stop()
+            testScope.cancel()
+        }
+    }
+
+    @Test
+    fun `stopping server immediately cancels mDNS startup cleanly without throwing`() = runBlocking {
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val server = WsPlaybackServer(
+            scope = testScope,
+            portProvider = { 0 },
+            pairingTokenProvider = { "123456" },
+            onTrackReceived = {},
+            onStateReceived = {},
+            advertiseMdns = true
+        )
+        val port = server.start()
+        assertTrue(port > 0)
+        // Stop immediately while startMdns is still running on Dispatchers.IO
+        server.stop()
+        delay(250L)
+        testScope.cancel()
     }
 }

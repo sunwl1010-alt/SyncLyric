@@ -13,9 +13,12 @@ import com.synclyric.protocol.RemoteCommand
 import com.synclyric.protocol.TrackMetadata
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class TransportCoordinatorTest {
 
@@ -101,5 +104,64 @@ class TransportCoordinatorTest {
         )
         assertEquals(ActiveTransportKind.BLE_IOS, coordinator.connectionInfo.value.activeKind)
         assertNull(coordinator.requestLyricsFromPhone(LyricFetchRequest("r2", "k", "晴天", "周杰伦")))
+    }
+
+    @Test
+    fun `concurrent connection updates never leave stale connection info`() {
+        val coordinator = TransportCoordinator(
+            wsSendCommand = { true },
+            bleSendCommand = { true },
+            wsRequestLyrics = { null },
+            bleRequestLyrics = { null },
+            onActiveTrack = {},
+            onActiveState = {}
+        )
+
+        val pool = Executors.newFixedThreadPool(2)
+        val t1 = pool.submit {
+            repeat(250) { i ->
+                val connected = (i % 2 == 0)
+                coordinator.onWsConnectionChanged(
+                    ServerConnectionInfo(
+                        isConnected = connected,
+                        clientName = if (connected) "Phone" else "",
+                        transportLabel = if (connected) "USB (127.0.0.1)" else ""
+                    )
+                )
+            }
+        }
+        val t2 = pool.submit {
+            repeat(250) { i ->
+                val connected = (i % 2 == 0)
+                coordinator.onBleConnectionChanged(
+                    BleConnectionSnapshot(
+                        connected = connected,
+                        deviceName = if (connected) "Phone" else "",
+                        address = if (connected) "AA:BB:CC:DD:EE:01" else "",
+                        kind = if (connected) BleDeviceKind.ANDROID_SYNCLYRIC else BleDeviceKind.UNKNOWN,
+                        mtu = 247
+                    )
+                )
+            }
+        }
+        t1.get(10, TimeUnit.SECONDS)
+        t2.get(10, TimeUnit.SECONDS)
+        pool.shutdown()
+
+        coordinator.onWsConnectionChanged(ServerConnectionInfo(isConnected = false))
+        coordinator.onBleConnectionChanged(
+            BleConnectionSnapshot(
+                connected = true,
+                deviceName = "Pixel",
+                address = "AA:BB:CC:DD:EE:01",
+                kind = BleDeviceKind.ANDROID_SYNCLYRIC,
+                mtu = 247
+            )
+        )
+
+        val snapshot = coordinator.connectionInfo.value
+        assertEquals(ActiveTransportKind.BLE_ANDROID, snapshot.activeKind)
+        assertFalse(snapshot.wsConnected)
+        assertTrue(snapshot.bleConnected)
     }
 }

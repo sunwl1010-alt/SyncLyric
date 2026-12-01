@@ -35,6 +35,8 @@ namespace SyncLyric.BleBridge
         private readonly Dictionary<string, DiscoveredMeta> _seenDevices = new Dictionary<string, DiscoveredMeta>(StringComparer.OrdinalIgnoreCase);
         private readonly SemaphoreSlim _amsAttrLock = new SemaphoreSlim(1, 1);
         private readonly SemaphoreSlim _lifecycleLock = new SemaphoreSlim(1, 1);
+        private long _sessionGeneration = 0L;
+        private volatile bool _disposed = false;
 
         private BluetoothAdapter _adapter;
         private BluetoothLEAdvertisementWatcher _watcher;
@@ -380,6 +382,7 @@ namespace SyncLyric.BleBridge
                     return;
                 }
 
+                Interlocked.Increment(ref _sessionGeneration);
                 _device = dev;
                 _manualDisconnect = false;
                 _connectedAddress = address;
@@ -622,7 +625,7 @@ namespace SyncLyric.BleBridge
         {
             try
             {
-                if (sender != null && sender.MaxPduSize > 0)
+                if (sender != null && ReferenceEquals(sender, _gattSession) && sender.MaxPduSize > 0)
                 {
                     _mtu = Math.Max(23, (int)sender.MaxPduSize);
                 }
@@ -636,14 +639,48 @@ namespace SyncLyric.BleBridge
         {
             try
             {
-                if (sender != null && sender.ConnectionStatus == BluetoothConnectionStatus.Disconnected && !_manualDisconnect)
+                if (_disposed || sender == null || sender.ConnectionStatus != BluetoothConnectionStatus.Disconnected)
                 {
-                    string addr = _connectedAddress;
-                    Task.Run(async delegate
-                    {
-                        await DisconnectInternalLocked(emitEvent: true, reason: "connection_lost", knownAddress: addr);
-                    });
+                    return;
                 }
+                BluetoothLEDevice target = sender;
+                long expectedGen = Interlocked.Read(ref _sessionGeneration);
+                Task.Run(async delegate
+                {
+                    bool acquired = false;
+                    try
+                    {
+                        if (_disposed) return;
+                        await _lifecycleLock.WaitAsync();
+                        acquired = true;
+                        if (_disposed ||
+                            !ReferenceEquals(_device, target) ||
+                            Interlocked.Read(ref _sessionGeneration) != expectedGen ||
+                            _manualDisconnect ||
+                            target.ConnectionStatus != BluetoothConnectionStatus.Disconnected)
+                        {
+                            return;
+                        }
+                        await DisconnectInternalLocked(
+                            emitEvent: true,
+                            reason: "connection_lost",
+                            knownAddress: _connectedAddress
+                        );
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                    catch
+                    {
+                    }
+                    finally
+                    {
+                        if (acquired)
+                        {
+                            try { _lifecycleLock.Release(); } catch { }
+                        }
+                    }
+                });
             }
             catch
             {
@@ -652,6 +689,7 @@ namespace SyncLyric.BleBridge
 
         private void OnAndroidTrackValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args)
         {
+            if (_disposed || !ReferenceEquals(sender, _androidTrackChar)) return;
             HandleAndroidTrackBytes(WinRtAsync.FromBuffer(args.CharacteristicValue));
         }
 
@@ -676,6 +714,7 @@ namespace SyncLyric.BleBridge
 
         private void OnAndroidStateValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args)
         {
+            if (_disposed || !ReferenceEquals(sender, _androidStateChar)) return;
             HandleAndroidStateBytes(WinRtAsync.FromBuffer(args.CharacteristicValue));
         }
 
@@ -700,6 +739,7 @@ namespace SyncLyric.BleBridge
 
         private void OnAndroidLyricValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args)
         {
+            if (_disposed || !ReferenceEquals(sender, _androidLyricChar)) return;
             byte[] packet = WinRtAsync.FromBuffer(args.CharacteristicValue);
             byte[] complete = _lyricReassembler.Accept(packet);
             if (complete == null) return;
@@ -724,37 +764,56 @@ namespace SyncLyric.BleBridge
 
         private void OnIosEntityUpdateValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args)
         {
+            if (_disposed || !ReferenceEquals(sender, _amsEntityUpdateChar)) return;
             byte[] raw = WinRtAsync.FromBuffer(args.CharacteristicValue);
             if (raw == null || raw.Length < 3) return;
+            long expectedGen = Interlocked.Read(ref _sessionGeneration);
             Task.Run(async delegate
             {
-                await ProcessIosEntityUpdateAsync(raw);
+                await ProcessIosEntityUpdateAsync(raw, expectedGen);
             });
         }
 
-        private async Task ProcessIosEntityUpdateAsync(byte[] raw)
+        private async Task ProcessIosEntityUpdateAsync(byte[] raw, long expectedGen)
         {
+            if (_disposed || Interlocked.Read(ref _sessionGeneration) != expectedGen)
+            {
+                return;
+            }
             byte entityId = raw[0];
             byte attrId = raw[1];
             byte flags = raw[2];
             bool truncated = (flags & 0x01) != 0;
             string val = Encoding.UTF8.GetString(raw, 3, raw.Length - 3);
 
-            if (truncated && _amsEntityAttrChar != null)
+            GattCharacteristic attrChar = _amsEntityAttrChar;
+            if (truncated && attrChar != null)
             {
-                await _amsAttrLock.WaitAsync();
+                bool attrLockAcquired = false;
                 try
                 {
+                    await _amsAttrLock.WaitAsync();
+                    attrLockAcquired = true;
+                    if (_disposed ||
+                        Interlocked.Read(ref _sessionGeneration) != expectedGen ||
+                        !ReferenceEquals(attrChar, _amsEntityAttrChar))
+                    {
+                        return;
+                    }
                     GattCommunicationStatus writeStatus = await WinRtAsync.Await(
-                        _amsEntityAttrChar.WriteValueAsync(
+                        attrChar.WriteValueAsync(
                             WinRtAsync.ToBuffer(new byte[] { entityId, attrId }),
                             GattWriteOption.WriteWithResponse
                         )
                     );
+                    if (_disposed || Interlocked.Read(ref _sessionGeneration) != expectedGen)
+                    {
+                        return;
+                    }
                     if (writeStatus == GattCommunicationStatus.Success)
                     {
                         GattReadResult readRes = await WinRtAsync.Await(
-                            _amsEntityAttrChar.ReadValueAsync(BluetoothCacheMode.Uncached)
+                            attrChar.ReadValueAsync(BluetoothCacheMode.Uncached)
                         );
                         if (readRes != null && readRes.Status == GattCommunicationStatus.Success && readRes.Value != null)
                         {
@@ -768,8 +827,16 @@ namespace SyncLyric.BleBridge
                 }
                 finally
                 {
-                    _amsAttrLock.Release();
+                    if (attrLockAcquired)
+                    {
+                        try { _amsAttrLock.Release(); } catch { }
+                    }
                 }
+            }
+
+            if (_disposed || Interlocked.Read(ref _sessionGeneration) != expectedGen)
+            {
+                return;
             }
 
             if (entityId == 0x00)
@@ -833,6 +900,7 @@ namespace SyncLyric.BleBridge
 
         private Task DisconnectInternalLocked(bool emitEvent, string reason, string knownAddress = "")
         {
+            Interlocked.Increment(ref _sessionGeneration);
             string prevAddress = !string.IsNullOrEmpty(knownAddress) ? knownAddress : _connectedAddress;
 
             if (_androidTrackChar != null)
@@ -1035,8 +1103,25 @@ namespace SyncLyric.BleBridge
 
         public void Dispose()
         {
+            _disposed = true;
             try { StopScanInternalAsync(emitStopped: false).Wait(300); } catch { }
-            try { DisconnectInternalLocked(emitEvent: false, reason: "shutdown").Wait(300); } catch { }
+            bool acquired = false;
+            try
+            {
+                acquired = _lifecycleLock.Wait(300);
+                if (acquired)
+                {
+                    DisconnectInternalLocked(emitEvent: false, reason: "shutdown").Wait(300);
+                }
+            }
+            catch { }
+            finally
+            {
+                if (acquired)
+                {
+                    try { _lifecycleLock.Release(); } catch { }
+                }
+            }
             _amsAttrLock.Dispose();
             _lifecycleLock.Dispose();
         }

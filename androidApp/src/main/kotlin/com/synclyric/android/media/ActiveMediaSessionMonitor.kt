@@ -28,11 +28,13 @@ object ActiveMediaSessionMonitor {
     private const val TAG = "SyncLyricMedia"
 
     private val lock = Any()
+    private val publishLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var appContext: Context? = null
     private var sessionManager: MediaSessionManager? = null
     private var activeController: MediaController? = null
+    private var controllerGeneration: Long = 0L
     private var isRegistered: Boolean = false
     private var lastLoggedSummary: String = ""
 
@@ -42,11 +44,13 @@ object ActiveMediaSessionMonitor {
 
     private val controllerCallback = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) {
-            publishSnapshot(synchronized(lock) { activeController })
+            val (ctrl, gen) = synchronized(lock) { activeController to controllerGeneration }
+            publishSnapshot(ctrl, gen)
         }
 
         override fun onPlaybackStateChanged(state: AndroidPlaybackState?) {
-            publishSnapshot(synchronized(lock) { activeController })
+            val (ctrl, gen) = synchronized(lock) { activeController to controllerGeneration }
+            publishSnapshot(ctrl, gen)
         }
 
         override fun onSessionDestroyed() {
@@ -133,89 +137,103 @@ object ActiveMediaSessionMonitor {
             ?: controllers.firstOrNull { isPlayingState(it.playbackState) }
             ?: controllers.firstOrNull()
 
-        synchronized(lock) {
-            if (chosen?.sessionToken == activeController?.sessionToken) {
-                // Fall through to publish current state outside lock
-            } else {
+        val (boundController, boundGen) = synchronized(lock) {
+            if (chosen?.sessionToken != activeController?.sessionToken) {
                 activeController?.let { prev ->
                     runCatching { prev.unregisterCallback(controllerCallback) }
                 }
                 activeController = chosen
+                controllerGeneration++
                 chosen?.registerCallback(controllerCallback, mainHandler)
             }
+            activeController to controllerGeneration
         }
 
-        publishSnapshot(chosen)
+        publishSnapshot(boundController, boundGen)
     }
 
-    private fun publishSnapshot(controller: MediaController?) {
-        if (controller == null) {
-            synchronized(lock) { lastLoggedSummary = "" }
-            MediaBridgeRepository.clearMedia()
-            return
-        }
+    private fun publishSnapshot(controller: MediaController?, expectedGen: Long) {
+        synchronized(publishLock) {
+            val stillCurrent = synchronized(lock) {
+                controllerGeneration == expectedGen &&
+                    activeController?.sessionToken == controller?.sessionToken
+            }
+            if (!stillCurrent) return
 
-        val meta = controller.metadata
-        val track = if (meta != null) {
-            val title = meta.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().trim()
-            val artist = (meta.getString(MediaMetadata.METADATA_KEY_ARTIST)
-                ?: meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)).orEmpty().trim()
-            val album = meta.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty().trim()
-            val duration = meta.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
-            if (title.isNotEmpty()) {
-                TrackMetadata(
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    durationMs = duration,
-                    sourcePackage = controller.packageName.orEmpty()
-                )
+            if (controller == null) {
+                synchronized(lock) { lastLoggedSummary = "" }
+                MediaBridgeRepository.clearMedia()
+                return
+            }
+
+            val meta = controller.metadata
+            val track = if (meta != null) {
+                val title = meta.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().trim()
+                val artist = (meta.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                    ?: meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)).orEmpty().trim()
+                val album = meta.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty().trim()
+                val duration = meta.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
+                if (title.isNotEmpty()) {
+                    TrackMetadata(
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        durationMs = duration,
+                        sourcePackage = controller.packageName.orEmpty()
+                    )
+                } else {
+                    null
+                }
             } else {
                 null
             }
-        } else {
-            null
-        }
 
-        val state = controller.playbackState?.let { ps ->
-            val mappedStatus = when (ps.state) {
-                AndroidPlaybackState.STATE_PLAYING -> PlayStatus.PLAYING
-                AndroidPlaybackState.STATE_PAUSED,
-                AndroidPlaybackState.STATE_BUFFERING -> PlayStatus.PAUSED
-                else -> PlayStatus.STOPPED
-            }
-            val speed = if (ps.playbackSpeed > 0f) ps.playbackSpeed else 1.0f
-            val basePos = ps.position.coerceAtLeast(0L)
-            val livePos = if (mappedStatus == PlayStatus.PLAYING && ps.lastPositionUpdateTime > 0L) {
-                val delta = (SystemClock.elapsedRealtime() - ps.lastPositionUpdateTime).coerceAtLeast(0L)
-                basePos + (delta * speed).toLong()
-            } else {
-                basePos
-            }
-            PlaybackState(
-                status = mappedStatus,
-                positionMs = livePos,
-                playbackRate = speed,
-                capturedAtMonoMs = SystemClock.elapsedRealtime()
-            )
-        }
-
-        if (track != null) {
-            val summary = "${track.title}|${track.artist}|${state?.status}|${track.sourcePackage}"
-            val changed = synchronized(lock) {
-                if (summary != lastLoggedSummary) {
-                    lastLoggedSummary = summary
-                    true
+            val state = controller.playbackState?.let { ps ->
+                val mappedStatus = when (ps.state) {
+                    AndroidPlaybackState.STATE_PLAYING -> PlayStatus.PLAYING
+                    AndroidPlaybackState.STATE_PAUSED,
+                    AndroidPlaybackState.STATE_BUFFERING -> PlayStatus.PAUSED
+                    else -> PlayStatus.STOPPED
+                }
+                val speed = if (ps.playbackSpeed > 0f) ps.playbackSpeed else 1.0f
+                val basePos = ps.position.coerceAtLeast(0L)
+                val livePos = if (mappedStatus == PlayStatus.PLAYING && ps.lastPositionUpdateTime > 0L) {
+                    val delta = (SystemClock.elapsedRealtime() - ps.lastPositionUpdateTime).coerceAtLeast(0L)
+                    basePos + (delta * speed).toLong()
                 } else {
-                    false
+                    basePos
+                }
+                PlaybackState(
+                    status = mappedStatus,
+                    positionMs = livePos,
+                    playbackRate = speed,
+                    capturedAtMonoMs = SystemClock.elapsedRealtime()
+                )
+            }
+
+            val finalStillCurrent = synchronized(lock) {
+                controllerGeneration == expectedGen &&
+                    activeController?.sessionToken == controller.sessionToken
+            }
+            if (!finalStillCurrent) return
+
+            if (track != null) {
+                val summary = "${track.title}|${track.artist}|${state?.status}|${track.sourcePackage}"
+                val changed = synchronized(lock) {
+                    if (summary != lastLoggedSummary) {
+                        lastLoggedSummary = summary
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (changed) {
+                    Log.i(TAG, "Captured media: ${track.title} - ${track.artist} [${state?.status}] (${track.sourcePackage})")
                 }
             }
-            if (changed) {
-                Log.i(TAG, "Captured media: ${track.title} - ${track.artist} [${state?.status}] (${track.sourcePackage})")
-            }
-        }
 
-        MediaBridgeRepository.updateMedia(track, state)
+            MediaBridgeRepository.updateMedia(track, state)
+        }
     }
 
     private fun handleRemoteCommand(context: Context, command: RemoteCommand) {

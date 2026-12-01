@@ -27,6 +27,7 @@ import io.ktor.websocket.readText
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +37,7 @@ import kotlinx.serialization.encodeToString
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.jmdns.JmDNS
 import javax.jmdns.ServiceInfo
@@ -58,17 +60,26 @@ class WsPlaybackServer(
     private val advertiseMdns: Boolean = true,
     private val onConnectionChanged: (ServerConnectionInfo) -> Unit = {}
 ) {
+    private data class PendingLyricEntry(
+        val session: DefaultWebSocketSession,
+        val deferred: CompletableDeferred<LyricPayload>
+    )
+
     private val _connectionInfo = MutableStateFlow(ServerConnectionInfo())
     val connectionInfo: StateFlow<ServerConnectionInfo> = _connectionInfo.asStateFlow()
 
     private val activeSession = AtomicReference<DefaultWebSocketSession?>(null)
-    private val pendingLyricRequests = ConcurrentHashMap<String, CompletableDeferred<LyricPayload>>()
+    private val pendingLyricRequests = ConcurrentHashMap<String, PendingLyricEntry>()
+    private val mdnsLock = Any()
+    private val serverGeneration = AtomicLong(0L)
 
     private var server: EmbeddedServer<*, *>? = null
+    private var mdnsJob: Job? = null
     private var jmdns: JmDNS? = null
 
     suspend fun start(): Int {
         if (server != null) return _connectionInfo.value.boundPort
+        val gen = serverGeneration.incrementAndGet()
         val requestedPort = portProvider()
         val lanIp = detectBestLanIpv4() ?: "127.0.0.1"
 
@@ -107,18 +118,23 @@ class WsPlaybackServer(
         )
 
         if (advertiseMdns) {
-            scope.launch(Dispatchers.IO) {
-                startMdns(actualPort, lanIp)
+            mdnsJob = scope.launch(Dispatchers.IO) {
+                startMdns(gen, actualPort, lanIp)
             }
         }
         return actualPort
     }
 
     fun stop() {
-        pendingLyricRequests.values.forEach { it.cancel() }
+        serverGeneration.incrementAndGet()
+        mdnsJob?.cancel()
+        mdnsJob = null
+        pendingLyricRequests.values.forEach { it.deferred.cancel() }
         pendingLyricRequests.clear()
-        runCatching { jmdns?.unregisterAllServices(); jmdns?.close() }
-        jmdns = null
+        synchronized(mdnsLock) {
+            runCatching { jmdns?.unregisterAllServices(); jmdns?.close() }
+            jmdns = null
+        }
         runCatching { server?.stop(300, 1000) }
         server = null
         activeSession.set(null)
@@ -140,7 +156,8 @@ class WsPlaybackServer(
     ): LyricPayload? {
         val session = activeSession.get() ?: return null
         val deferred = CompletableDeferred<LyricPayload>()
-        pendingLyricRequests[request.requestId] = deferred
+        val entry = PendingLyricEntry(session, deferred)
+        pendingLyricRequests[request.requestId] = entry
         return try {
             val frame = WireMessage.LyricReqFrame(
                 requestId = request.requestId,
@@ -154,7 +171,7 @@ class WsPlaybackServer(
         } catch (_: Throwable) {
             null
         } finally {
-            pendingLyricRequests.remove(request.requestId)
+            pendingLyricRequests.remove(request.requestId, entry)
         }
     }
 
@@ -178,6 +195,7 @@ class WsPlaybackServer(
                             authenticated = true
                             clientLabel = msg.clientName.ifBlank { "Android 伴侣" }
                             activeSession.getAndSet(session)?.let { old ->
+                                cancelPendingLyricsFor(old)
                                 scope.launch {
                                     runCatching { old.close(CloseReason(CloseReason.Codes.NORMAL, "Replaced")) }
                                 }
@@ -205,11 +223,23 @@ class WsPlaybackServer(
                     continue
                 }
 
+                // Ignore any buffered frames if this session has already been replaced or stopped
+                if (activeSession.get() !== session) {
+                    break
+                }
+
                 when (msg) {
                     is WireMessage.TrackFrame -> onTrackReceived(msg.toMetadata())
                     is WireMessage.StateFrame -> onStateReceived(msg.toPlaybackState(currentMonoTimeMs()))
                     is WireMessage.LyricResFrame -> {
-                        pendingLyricRequests.remove(msg.requestId)?.complete(msg.toPayload())
+                        val entry = pendingLyricRequests[msg.requestId]
+                        if (entry != null &&
+                            entry.session === session &&
+                            activeSession.get() === session &&
+                            pendingLyricRequests.remove(msg.requestId, entry)
+                        ) {
+                            entry.deferred.complete(msg.toPayload())
+                        }
                     }
                     is WireMessage.PingFrame -> {
                         session.send(Frame.Text(WireJson.encodeToString<WireMessage>(WireMessage.PongFrame(msg.ts))))
@@ -218,6 +248,7 @@ class WsPlaybackServer(
                 }
             }
         } finally {
+            cancelPendingLyricsFor(session)
             if (activeSession.compareAndSet(session, null)) {
                 updateConnectionInfo(
                     _connectionInfo.value.copy(
@@ -230,15 +261,34 @@ class WsPlaybackServer(
         }
     }
 
+    private fun cancelPendingLyricsFor(session: DefaultWebSocketSession) {
+        val iterator = pendingLyricRequests.entries.iterator()
+        while (iterator.hasNext()) {
+            val mapEntry = iterator.next()
+            if (mapEntry.value.session === session &&
+                pendingLyricRequests.remove(mapEntry.key, mapEntry.value)
+            ) {
+                mapEntry.value.deferred.cancel()
+            }
+        }
+    }
+
     private fun updateConnectionInfo(next: ServerConnectionInfo) {
         _connectionInfo.value = next
         onConnectionChanged(next)
     }
 
-    private fun startMdns(port: Int, lanIp: String) {
-        runCatching {
+    private fun startMdns(gen: Long, port: Int, lanIp: String) {
+        if (serverGeneration.get() != gen) return
+        var localDns: JmDNS? = null
+        try {
             val addr = Inet4Address.getByName(lanIp)
             val dns = JmDNS.create(addr, "SyncLyric-PC")
+            localDns = dns
+            if (serverGeneration.get() != gen) {
+                runCatching { dns.close() }
+                return
+            }
             val info = ServiceInfo.create(
                 "_synclyric._tcp.local.",
                 "SyncLyric-PC",
@@ -246,7 +296,18 @@ class WsPlaybackServer(
                 "path=/ws"
             )
             dns.registerService(info)
-            jmdns = dns
+            var assigned = false
+            synchronized(mdnsLock) {
+                if (serverGeneration.get() == gen && server != null) {
+                    jmdns = dns
+                    assigned = true
+                }
+            }
+            if (!assigned) {
+                runCatching { dns.unregisterAllServices(); dns.close() }
+            }
+        } catch (_: Throwable) {
+            runCatching { localDns?.unregisterAllServices(); localDns?.close() }
         }
     }
 

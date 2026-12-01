@@ -54,7 +54,7 @@ class SyncForegroundService : Service() {
         val initialNotification = buildNotification(initialText)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val fgsType = if (mode == MODE_BLE && BleGattServerTransport.hasBlePermissions(this)) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
             } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             }
@@ -84,6 +84,19 @@ class SyncForegroundService : Service() {
             wsTransport.start(host, port, pin, statusCallback)
         }
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        wsTransport.stop()
+        bleTransport.stop()
+        MediaBridgeRepository.appendLog("系统达到前台服务时长上限 (fgsType=$fgsType)，已安全停止同步")
+        MediaBridgeRepository.updateSyncStatus(
+            running = false,
+            connected = false,
+            text = "前台同步已达系统时长上限，重新打开 App 即可恢复"
+        )
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
     }
 
     override fun onDestroy() {
