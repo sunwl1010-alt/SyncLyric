@@ -24,7 +24,7 @@
   ```powershell
   .\gradlew.bat :desktopApp:packageReleaseExe
   ```
-  生成路径：`desktopApp/build/compose/binaries/main-release/exe/SyncLyric-1.0.0.exe`（已移除大型扩展图标库并启用 ProGuard 裁剪）。
+  生成路径：`desktopApp/build/compose/binaries/main-release/exe/SyncLyric-<version>.exe`（已移除大型扩展图标库并启用 ProGuard 裁剪；升级安装需递增 `packageVersion`）。
 - **打包免安装绿色便携版**（无需运行安装器）：
   ```powershell
   .\gradlew.bat :desktopApp:createReleaseDistributable

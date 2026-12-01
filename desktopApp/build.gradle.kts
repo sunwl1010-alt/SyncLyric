@@ -59,7 +59,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "SyncLyric"
-            packageVersion = "1.0.0"
+            packageVersion = "1.0.1"
 
             modules(
                 "java.sql",
