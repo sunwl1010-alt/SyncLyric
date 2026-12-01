@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -63,6 +64,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.synclyric.android.discovery.LanServerDiscovery
+import com.synclyric.android.media.ActiveMediaSessionMonitor
 import com.synclyric.android.media.MediaBridgeRepository
 import com.synclyric.android.service.SyncForegroundService
 import com.synclyric.android.transport.BleGattServerTransport
@@ -202,7 +204,7 @@ private fun CompanionScreen(
         applyPairingUri(uri)
     }
 
-    var hasNotifListener by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
+    var hasNotifListener by remember { mutableStateOf(ActiveMediaSessionMonitor.isNotificationAccessGranted(context)) }
     var ignoringBattery by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
     var hasPostNotif by remember { mutableStateOf(hasPostNotificationPermission(context)) }
     var hasBlePerm by remember { mutableStateOf(BleGattServerTransport.hasBlePermissions(context)) }
@@ -224,12 +226,18 @@ private fun CompanionScreen(
 
     DisposableEffect(lifecycleOwner) {
         discovery.start()
+        if (ActiveMediaSessionMonitor.isNotificationAccessGranted(context)) {
+            ActiveMediaSessionMonitor.ensureStarted(context, forceRefresh = true)
+        }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                hasNotifListener = isNotificationListenerEnabled(context)
+                hasNotifListener = ActiveMediaSessionMonitor.isNotificationAccessGranted(context)
                 ignoringBattery = isIgnoringBatteryOptimizations(context)
                 hasPostNotif = hasPostNotificationPermission(context)
                 hasBlePerm = BleGattServerTransport.hasBlePermissions(context)
+                if (hasNotifListener) {
+                    ActiveMediaSessionMonitor.ensureStarted(context, forceRefresh = true)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -328,7 +336,20 @@ private fun CompanionScreen(
         // 2. Live captured media
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("本机媒体捕获状态", fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("本机媒体捕获状态", fontWeight = FontWeight.SemiBold)
+                    if (hasNotifListener) {
+                        TextButton(
+                            onClick = { ActiveMediaSessionMonitor.ensureStarted(context, forceRefresh = true) }
+                        ) {
+                            Text("重新检测")
+                        }
+                    }
+                }
                 if (currentTrack == null) {
                     Text("暂未检测到正在播放的音乐（打开网易云/QQ/Apple Music 播放任意歌曲即可）", fontSize = 13.sp, color = Color(0xFF94A3B8))
                 } else {
@@ -571,11 +592,6 @@ private fun PermissionRow(
             }
         }
     }
-}
-
-private fun isNotificationListenerEnabled(context: Context): Boolean {
-    val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
-    return flat.contains(context.packageName)
 }
 
 private fun isIgnoringBatteryOptimizations(context: Context): Boolean {

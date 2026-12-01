@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.synclyric.android.media.ActiveMediaSessionMonitor
 import com.synclyric.android.media.MediaBridgeRepository
 import com.synclyric.android.transport.BleGattServerTransport
 import com.synclyric.android.transport.WsClientTransport
@@ -69,6 +70,7 @@ class SyncForegroundService : Service() {
         }
 
         MediaBridgeRepository.updateSyncStatus(running = true, connected = false, text = initialText)
+        ActiveMediaSessionMonitor.ensureStarted(applicationContext, forceRefresh = true)
         val statusCallback: (Boolean, String) -> Unit = { connected, statusText ->
             MediaBridgeRepository.updateSyncStatus(running = true, connected = connected, text = statusText)
             val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
