@@ -20,16 +20,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Usb
-import androidx.compose.material.icons.filled.VolumeDown
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -43,6 +33,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import com.synclyric.desktop.ui.DesktopIcons
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -208,11 +199,11 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
                         Text("配对 PIN：${state.settings.pairingToken}", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Spacer(Modifier.width(8.dp))
                         IconButton(onClick = { controller.regeneratePairingPin() }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "刷新 PIN")
+                            Icon(DesktopIcons.Refresh, contentDescription = "刷新 PIN")
                         }
                     }
                     Text(
-                        "Android 伴侣 App 可在同一局域网下自动发现，或手动填入上方 IP、端口与 PIN。",
+                        "用手机端「扫码配对」或手机自带相机扫码即可一扫即连；也可自动发现后手动填 PIN。",
                         fontSize = 12.sp,
                         color = Color(0xFF94A3B8)
                     )
@@ -225,7 +216,7 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
                 Text("USB 数据线直连（完全无视公司内网隔离与防火墙）", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = { controller.setupAdbReverse() }) {
-                        Icon(Icons.Default.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(DesktopIcons.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("一键配置 USB adb reverse")
                     }
@@ -260,22 +251,22 @@ private fun LyricsAndControlsTab(state: DesktopUiState, controller: DesktopAppCo
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { controller.sendRemoteCommand(RemoteCommand.PREVIOUS) }) {
-                    Icon(Icons.Default.SkipPrevious, "上一首")
+                    Icon(DesktopIcons.SkipPrevious, "上一首")
                 }
                 IconButton(onClick = { controller.sendRemoteCommand(RemoteCommand.TOGGLE_PLAY_PAUSE) }) {
                     Icon(
-                        if (state.playStatus == PlayStatus.PLAYING) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        if (state.playStatus == PlayStatus.PLAYING) DesktopIcons.Pause else DesktopIcons.Play,
                         "播放/暂停"
                     )
                 }
                 IconButton(onClick = { controller.sendRemoteCommand(RemoteCommand.NEXT) }) {
-                    Icon(Icons.Default.SkipNext, "下一首")
+                    Icon(DesktopIcons.SkipNext, "下一首")
                 }
                 IconButton(onClick = { controller.sendRemoteCommand(RemoteCommand.VOLUME_DOWN) }) {
-                    Icon(Icons.Default.VolumeDown, "音量-")
+                    Icon(DesktopIcons.VolumeDown, "音量-")
                 }
                 IconButton(onClick = { controller.sendRemoteCommand(RemoteCommand.VOLUME_UP) }) {
-                    Icon(Icons.Default.VolumeUp, "音量+")
+                    Icon(DesktopIcons.VolumeUp, "音量+")
                 }
             }
 
@@ -373,7 +364,7 @@ private fun ManualSearchTab(state: DesktopUiState, controller: DesktopAppControl
                 onClick = { controller.searchManualLyrics(keyword) },
                 enabled = !state.isManualSearching && keyword.isNotBlank()
             ) {
-                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(DesktopIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("搜索")
             }

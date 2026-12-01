@@ -8,6 +8,7 @@ ktor = "3.3.3"
 jna = "5.6.0"
 sqliteJdbc = "3.41.2.2"
 zxing = "3.5.3"
+zxingAndroidEmbedded = "4.3.0"
 jmdns = "3.5.12"
 androidxCore = "1.15.0"
 androidxLifecycle = "2.8.7"
@@ -33,6 +34,7 @@ jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
 sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqliteJdbc" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
+zxing-android-embedded = { module = "com.journeyapps:zxing-android-embedded", version.ref = "zxingAndroidEmbedded" }
 jmdns = { module = "org.jmdns:jmdns", version.ref = "jmdns" }
 
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }

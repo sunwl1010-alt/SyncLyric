@@ -23,7 +23,6 @@ dependencies {
     implementation(project(":shared"))
     implementation(compose.desktop.currentOs)
     implementation("org.jetbrains.compose.material3:material3:1.9.0-beta03")
-    implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
 
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.swing)
@@ -50,6 +49,12 @@ compose.desktop {
     application {
         mainClass = "com.synclyric.desktop.MainKt"
         jvmArgs("-Dfile.encoding=UTF-8")
+
+        buildTypes.release.proguard {
+            isEnabled.set(true)
+            obfuscate.set(false)
+            configurationFiles.from(project.file("compose-desktop.pro"))
+        }
 
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)

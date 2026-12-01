@@ -6,7 +6,7 @@
 
 - **双端兼容、不抢蓝牙耳机**：
   - **iOS**：通过系统原生低功耗蓝牙 **BLE AMS** 直连读取任意音乐 App 播放信息与控制切歌，**iPhone 零安装 App**。
-  - **Android**：轻量伴侣 App 通过 `MediaSession` 采集任意音乐 App 播放状态，支持 **BLE GATT** 主通道及 **LAN Wi-Fi / USB (`adb reverse`) WebSocket** 备选通道，无视公司内网隔离。
+  - **Android**：轻量伴侣 App 通过 `MediaSession` 采集任意音乐 App 播放状态，支持 **BLE GATT** 主通道及 **LAN Wi-Fi（mDNS 自动发现 + 内置扫码 / `synclyric://` 系统相机一扫即连）/ USB (`adb reverse`) WebSocket** 备选通道，无视公司内网隔离。
 - **多源双语歌词引擎（支持受限办公网自适应降级）**：聚合网易云音乐、QQ音乐与 LRCLIB 兜底，支持本地 SQLite 缓存、拦截页熔断降级、Android 伴侣手机代查回传 LRC 及本地离线 `.lrc` 目录兜底，并具备单调时钟 60fps 外推、时间轴微调与手动换词绑定。
 - **办公低打扰设计**：透明置顶悬浮条支持锁定鼠标穿透（`WS_EX_TRANSPARENT`）、隐藏任务栏与 `Alt+Tab`（`WS_EX_TOOLWINDOW`）、不抢工作焦点（`WS_EX_NOACTIVATE`）及老板键一键秒隐（`Ctrl+Alt+L`）。
 - **KMP 统一技术栈**：基于 **Kotlin Multiplatform + Compose Multiplatform**（`:shared` + `:desktopApp` + `:androidApp`），Windows 蓝牙底层通过轻量原生 **WinRT BLE Sidecar** 隔离。
@@ -20,11 +20,16 @@
 
 ## 本地运行与打包
 
-- **打包免 Gradle 独立运行版 Windows `.exe`**（无需安装 WiX Toolset）：
+- **打包 ProGuard 瘦身版标准 Windows 安装包 `.exe`**（推荐分发/本机安装使用）：
   ```powershell
-  .\gradlew.bat :desktopApp:createDistributable
+  .\gradlew.bat :desktopApp:packageReleaseExe
   ```
-  生成路径：`desktopApp/build/compose/binaries/main/app/SyncLyric/SyncLyric.exe`（整个 `SyncLyric` 文件夹自带精简 JRE，可直接复制到任意目录双击启动或创建桌面快捷方式，不再占用 Gradle）。
+  生成路径：`desktopApp/build/compose/binaries/main-release/exe/SyncLyric-1.0.0.exe`（已移除大型扩展图标库并启用 ProGuard 裁剪）。
+- **打包免安装绿色便携版**（无需运行安装器）：
+  ```powershell
+  .\gradlew.bat :desktopApp:createReleaseDistributable
+  ```
+  生成路径：`desktopApp/build/compose/binaries/main-release/app/SyncLyric/SyncLyric.exe`
 - **构建 Android 伴侣 Debug APK**：
   ```powershell
   .\gradlew.bat :androidApp:assembleDebug

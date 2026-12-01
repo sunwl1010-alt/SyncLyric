@@ -17,19 +17,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.synclyric.desktop.ui.DesktopIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -175,33 +167,33 @@ fun OverlayLyricWindow(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MiniControlIcon(
-                            icon = Icons.Default.SkipPrevious,
+                            icon = DesktopIcons.SkipPrevious,
                             description = "上一首",
                             onClick = { onRemoteCommand(RemoteCommand.PREVIOUS) }
                         )
                         MiniControlIcon(
-                            icon = if (state.playStatus == PlayStatus.PLAYING) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            icon = if (state.playStatus == PlayStatus.PLAYING) DesktopIcons.Pause else DesktopIcons.Play,
                             description = "播放/暂停",
                             onClick = { onRemoteCommand(RemoteCommand.TOGGLE_PLAY_PAUSE) }
                         )
                         MiniControlIcon(
-                            icon = Icons.Default.SkipNext,
+                            icon = DesktopIcons.SkipNext,
                             description = "下一首",
                             onClick = { onRemoteCommand(RemoteCommand.NEXT) }
                         )
                         MiniControlIcon(
-                            icon = if (settings.overlayLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                            icon = if (settings.overlayLocked) DesktopIcons.Lock else DesktopIcons.LockOpen,
                             description = "锁定鼠标穿透 (Ctrl+Alt+K)",
                             tint = Color(0xFF7DD3FC),
                             onClick = onToggleLock
                         )
                         MiniControlIcon(
-                            icon = Icons.Default.Settings,
+                            icon = DesktopIcons.Settings,
                             description = "打开控制面板",
                             onClick = onOpenPanel
                         )
                         MiniControlIcon(
-                            icon = Icons.Default.VisibilityOff,
+                            icon = DesktopIcons.VisibilityOff,
                             description = "隐藏 (Ctrl+Alt+L)",
                             onClick = onToggleVisibility
                         )

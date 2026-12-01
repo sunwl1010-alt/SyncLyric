@@ -60,11 +60,16 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import com.synclyric.android.discovery.LanServerDiscovery
 import com.synclyric.android.media.MediaBridgeRepository
 import com.synclyric.android.service.SyncForegroundService
+import com.synclyric.protocol.PairingUriParser
 import com.synclyric.protocol.PlayStatus
+import android.widget.Toast
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import java.util.Locale
 
@@ -78,24 +83,40 @@ private val AndroidDarkColors = darkColorScheme(
 )
 
 class MainActivity : ComponentActivity() {
+    private val incomingPairingUri = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+        intent?.dataString?.let { incomingPairingUri.value = it }
         setContent {
+            val pendingUri by incomingPairingUri.collectAsState()
             MaterialTheme(colorScheme = AndroidDarkColors) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    CompanionScreen()
+                    CompanionScreen(
+                        incomingUri = pendingUri,
+                        onConsumeIncomingUri = { incomingPairingUri.value = null }
+                    )
                 }
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.dataString?.let { incomingPairingUri.value = it }
+    }
 }
 
 @Composable
-private fun CompanionScreen() {
+private fun CompanionScreen(
+    incomingUri: String?,
+    onConsumeIncomingUri: () -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { context.getSharedPreferences("synclyric_prefs", Context.MODE_PRIVATE) }
@@ -104,6 +125,49 @@ private fun CompanionScreen() {
     var hostInput by remember { mutableStateOf(prefs.getString("host", "").orEmpty()) }
     var portInput by remember { mutableStateOf(prefs.getString("port", "18421").orEmpty()) }
     var pinInput by remember { mutableStateOf(prefs.getString("pin", "").orEmpty()) }
+
+    fun startSyncService(targetHost: String, targetPort: Int, targetPin: String, isUsb: Boolean) {
+        prefs.edit()
+            .putBoolean("use_usb", isUsb)
+            .putString("host", if (isUsb) hostInput.trim() else targetHost)
+            .putString("port", targetPort.toString())
+            .putString("pin", if (isUsb) pinInput.trim() else targetPin)
+            .apply()
+
+        val startIntent = Intent(context, SyncForegroundService::class.java).apply {
+            action = SyncForegroundService.ACTION_START
+            putExtra(SyncForegroundService.EXTRA_HOST, targetHost)
+            putExtra(SyncForegroundService.EXTRA_PORT, targetPort)
+            putExtra(SyncForegroundService.EXTRA_PIN, targetPin)
+        }
+        ContextCompat.startForegroundService(context, startIntent)
+    }
+
+    fun applyPairingUri(raw: String) {
+        val parsed = PairingUriParser.parse(raw)
+        if (parsed == null) {
+            Toast.makeText(context, "无效的配对二维码：$raw", Toast.LENGTH_SHORT).show()
+            return
+        }
+        useUsbMode = false
+        hostInput = parsed.host
+        portInput = parsed.port.toString()
+        pinInput = parsed.token
+        MediaBridgeRepository.appendLog("扫码识别成功: ${parsed.host}:${parsed.port}")
+        Toast.makeText(context, "配对成功，正在连接 ${parsed.host}:${parsed.port}", Toast.LENGTH_SHORT).show()
+        startSyncService(parsed.host, parsed.port, parsed.token, isUsb = false)
+    }
+
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val contents = result.contents ?: return@rememberLauncherForActivityResult
+        applyPairingUri(contents)
+    }
+
+    LaunchedEffect(incomingUri) {
+        val uri = incomingUri ?: return@LaunchedEffect
+        onConsumeIncomingUri()
+        applyPairingUri(uri)
+    }
 
     var hasNotifListener by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
     var ignoringBattery by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
@@ -259,6 +323,22 @@ private fun CompanionScreen() {
                         color = Color(0xFF7DD3FC)
                     )
                 } else {
+                    OutlinedButton(
+                        onClick = {
+                            val options = ScanOptions().apply {
+                                setCaptureActivity(QrScanActivity::class.java)
+                                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                setPrompt("对准电脑端 SyncLyric 管理面板上的二维码")
+                                setBeepEnabled(false)
+                                setOrientationLocked(true)
+                            }
+                            scanLauncher.launch(options)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("扫码配对电脑（一扫即连）")
+                    }
+
                     if (discoveredServers.isNotEmpty()) {
                         Text("局域网自动发现的电脑：", fontSize = 12.sp, color = Color(0xFF94A3B8))
                         discoveredServers.forEach { srv ->
@@ -315,20 +395,7 @@ private fun CompanionScreen() {
                                 val targetHost = if (useUsbMode) "127.0.0.1" else hostInput.trim()
                                 val targetPort = portInput.trim().toIntOrNull() ?: 18421
                                 val targetPin = if (useUsbMode) "" else pinInput.trim()
-                                prefs.edit()
-                                    .putBoolean("use_usb", useUsbMode)
-                                    .putString("host", hostInput.trim())
-                                    .putString("port", targetPort.toString())
-                                    .putString("pin", pinInput.trim())
-                                    .apply()
-
-                                val startIntent = Intent(context, SyncForegroundService::class.java).apply {
-                                    action = SyncForegroundService.ACTION_START
-                                    putExtra(SyncForegroundService.EXTRA_HOST, targetHost)
-                                    putExtra(SyncForegroundService.EXTRA_PORT, targetPort)
-                                    putExtra(SyncForegroundService.EXTRA_PIN, targetPin)
-                                }
-                                ContextCompat.startForegroundService(context, startIntent)
+                                startSyncService(targetHost, targetPort, targetPin, isUsb = useUsbMode)
                             }
                         },
                         enabled = syncStatus.running || useUsbMode || (hostInput.isNotBlank() && pinInput.isNotBlank()),
