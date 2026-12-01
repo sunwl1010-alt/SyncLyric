@@ -68,7 +68,11 @@ compose.desktop {
 
             windows {
                 menu = true
+                menuGroup = "SyncLyric"
                 shortcut = true
+                dirChooser = true
+                perUserInstall = true
+                upgradeUuid = "8f4b3e2a-9c5d-4a1e-b7d2-3e6f1a0c5d8b"
             }
         }
     }
