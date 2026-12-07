@@ -686,20 +686,49 @@ private fun BleConnectionCard(state: DesktopUiState, controller: DesktopAppContr
             }
 
             if (ble.discoveredDevices.isNotEmpty()) {
+                var showOtherBle by remember { mutableStateOf(false) }
+                val hasIosAms = ble.discoveredDevices.any { it.kind == BleDeviceKind.IOS_AMS } ||
+                    ble.connectedKind == BleDeviceKind.IOS_AMS
+                val primaryDevices = ble.discoveredDevices.filter { dev ->
+                    dev.kind == BleDeviceKind.ANDROID_SYNCLYRIC ||
+                        dev.kind == BleDeviceKind.IOS_AMS ||
+                        dev.kind == BleDeviceKind.PAIRED_BLE ||
+                        (dev.kind == BleDeviceKind.IOS_CLASSIC && !hasIosAms)
+                }
+                val otherDevices = ble.discoveredDevices.filter { dev ->
+                    dev.kind == BleDeviceKind.UNKNOWN ||
+                        (dev.kind == BleDeviceKind.IOS_CLASSIC && hasIosAms)
+                }
+                val visibleDevices = if (showOtherBle) {
+                    primaryDevices + otherDevices.take(8)
+                } else {
+                    primaryDevices
+                }
+
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ble.discoveredDevices.take(6).forEach { dev: BleDiscoveredDevice ->
+                    if (visibleDevices.isEmpty()) {
+                        Text(
+                            "暂未发现已配对或专用 SyncLyric 设备，可点击下方展开附近其他蓝牙设备。",
+                            fontSize = 12.sp,
+                            color = DesktopPalette.muted
+                        )
+                    }
+                    visibleDevices.forEach { dev: BleDiscoveredDevice ->
                         val kindLabel = when (dev.kind) {
-                            BleDeviceKind.ANDROID_SYNCLYRIC -> "Android SyncLyric"
-                            BleDeviceKind.IOS_AMS -> "iPhone BLE"
-                            BleDeviceKind.IOS_CLASSIC -> "经典蓝牙 · 未发现 BLE"
-                            BleDeviceKind.PAIRED_BLE -> "已配对蓝牙"
-                            BleDeviceKind.UNKNOWN -> "BLE 设备"
+                            BleDeviceKind.ANDROID_SYNCLYRIC -> "Android SyncLyric · 可直接同步"
+                            BleDeviceKind.IOS_AMS -> "iPhone 媒体服务 (AMS) · 可直接同步"
+                            BleDeviceKind.IOS_CLASSIC -> "仅系统经典蓝牙（仅支持音频，请配对 iPhone BLE）"
+                            BleDeviceKind.PAIRED_BLE -> "系统已配对低功耗蓝牙"
+                            BleDeviceKind.UNKNOWN -> "附近未配对 BLE 设备"
                         }
                         val signalText = if (dev.paired) "已配对" else "RSSI ${dev.rssi} dBm"
                         val isCurrent = ble.connectedDevice?.address?.equals(dev.address, ignoreCase = true) == true
+                        val isLastUsed = state.settings.lastBleDeviceAddress.equals(dev.address, ignoreCase = true)
+                        val isRecommended = dev.kind == BleDeviceKind.IOS_AMS || dev.kind == BleDeviceKind.ANDROID_SYNCLYRIC
                         Surface(
                             color = DesktopPalette.inset,
                             shape = RoundedCornerShape(8.dp),
+                            border = if (isRecommended) BorderStroke(1.dp, DesktopPalette.accent.copy(alpha = 0.35f)) else null,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -707,28 +736,84 @@ private fun BleConnectionCard(state: DesktopUiState, controller: DesktopAppContr
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(dev.name, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            dev.name,
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 13.sp,
+                                            color = if (isRecommended) DesktopPalette.accent else DesktopPalette.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (isRecommended) {
+                                            Surface(color = DesktopPalette.selected, shape = RoundedCornerShape(4.dp)) {
+                                                Text(
+                                                    "可同步歌词",
+                                                    fontSize = 10.sp,
+                                                    color = DesktopPalette.accent,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                        if (isLastUsed && !isCurrent) {
+                                            Surface(color = DesktopPalette.raised, shape = RoundedCornerShape(4.dp)) {
+                                                Text(
+                                                    "上次连接",
+                                                    fontSize = 10.sp,
+                                                    color = DesktopPalette.muted,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
                                         "${dev.address} · $kindLabel · $signalText",
                                         fontSize = 11.sp,
-                                        color = DesktopPalette.muted
+                                        color = DesktopPalette.muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Button(
-                                    onClick = { controller.connectBleDevice(dev) },
-                                    enabled = ble.adapterAvailable
-                                ) {
-                                    Text(if (isCurrent) "重连" else "连接")
+                                Spacer(Modifier.width(8.dp))
+                                if (dev.kind == BleDeviceKind.IOS_CLASSIC) {
+                                    OutlinedButton(
+                                        onClick = { controller.connectBleDevice(dev) },
+                                        enabled = ble.adapterAvailable
+                                    ) {
+                                        Text("检测")
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = { controller.connectBleDevice(dev) },
+                                        enabled = ble.adapterAvailable
+                                    ) {
+                                        Text(if (isCurrent) "重连" else "连接")
+                                    }
                                 }
                             }
+                        }
+                    }
+                    if (otherDevices.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showOtherBle = !showOtherBle },
+                            modifier = Modifier.align(Alignment.Start)
+                        ) {
+                            Text(
+                                if (showOtherBle) "收起附近其他未识别设备 (${otherDevices.size})"
+                                else "显示附近其他未识别设备 (${otherDevices.size})",
+                                fontSize = 12.sp
+                            )
                         }
                     }
                 }
             }
 
             Text(
-                "iPhone 在 Windows 完成 BLE 配对后扫描。Android 在伴侣端选择「蓝牙 BLE」。",
+                "已默认过滤周围无关蓝牙广播；标有「可同步歌词」的设备即可直接连接（iPhone 需先在 Windows 完成 BLE 配对；Android 在伴侣端选「蓝牙 BLE」）。",
                 fontSize = 12.sp,
                 color = DesktopPalette.muted
             )

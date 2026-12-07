@@ -155,8 +155,9 @@ namespace SyncLyric.BleBridge
                             {
                                 string addr = BleProtocol.FormatBluetoothAddress(dev.BluetoothAddress);
                                 string name = !string.IsNullOrWhiteSpace(dev.Name) ? dev.Name : info.Name;
-                                string kind = InferKindFromName(name, "paired_ble");
-                                EmitDiscoveredDeviceIfChanged(addr, name, 0, true, kind);
+                                string kind = await InferKindFromPairedDeviceAsync(dev, name);
+                                string friendlyName = FormatFriendlyDeviceName(name, kind);
+                                EmitDiscoveredDeviceIfChanged(addr, friendlyName, 0, true, kind);
                             }
                         }
                         catch
@@ -386,6 +387,59 @@ namespace SyncLyric.BleBridge
             return fallback;
         }
 
+        private static async Task<string> InferKindFromPairedDeviceAsync(BluetoothLEDevice dev, string name)
+        {
+            string byName = InferKindFromName(name, "");
+            if (!string.IsNullOrEmpty(byName))
+            {
+                return byName;
+            }
+            if (await HasCachedGattServiceAsync(dev, BleProtocol.SyncLyricService))
+            {
+                return "android_synclyric";
+            }
+            if (await HasCachedGattServiceAsync(dev, BleProtocol.AmsService))
+            {
+                return "ios_ams";
+            }
+            return "paired_ble";
+        }
+
+        private static async Task<bool> HasCachedGattServiceAsync(BluetoothLEDevice dev, Guid serviceUuid)
+        {
+            try
+            {
+                GattDeviceServicesResult res = await WinRtAsync.Await(
+                    dev.GetGattServicesForUuidAsync(serviceUuid, BluetoothCacheMode.Cached)
+                );
+                bool found = res != null &&
+                    res.Status == GattCommunicationStatus.Success &&
+                    res.Services != null &&
+                    res.Services.Count > 0;
+                if (res != null && res.Services != null)
+                {
+                    for (int i = 0; i < res.Services.Count; i++)
+                    {
+                        try { res.Services[i].Dispose(); } catch { }
+                    }
+                }
+                return found;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string FormatFriendlyDeviceName(string name, string kind)
+        {
+            if (string.Equals(kind, "ios_ams", StringComparison.Ordinal) && !IsIosDeviceName(name))
+            {
+                return string.IsNullOrWhiteSpace(name) ? "iPhone (BLE AMS)" : ("iPhone · " + name);
+            }
+            return name;
+        }
+
         public async Task ConnectAsync(string address)
         {
             await _lifecycleLock.WaitAsync();
@@ -600,6 +654,7 @@ namespace SyncLyric.BleBridge
             }
 
             _connectedKind = "ios_ams";
+            _connectedName = FormatFriendlyDeviceName(_connectedName, _connectedKind);
             _iosTitle = "";
             _iosArtist = "";
             _iosAlbum = "";

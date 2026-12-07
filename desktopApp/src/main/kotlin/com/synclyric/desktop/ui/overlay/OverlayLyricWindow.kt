@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -31,8 +31,13 @@ import com.synclyric.desktop.ui.DesktopIcons
 import com.synclyric.desktop.ui.DesktopPalette
 import com.synclyric.desktop.ui.timedLyricText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -40,7 +45,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
@@ -62,7 +66,8 @@ import com.synclyric.desktop.win32.Win32WindowHelper
 import com.synclyric.protocol.LyricDisplayMode
 import com.synclyric.protocol.PlayStatus
 import com.synclyric.protocol.RemoteCommand
-import kotlin.math.roundToInt
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 
 @Composable
 @OptIn(ExperimentalTextApi::class)
@@ -156,37 +161,53 @@ fun OverlayLyricWindow(
             }
         }
 
-        val density = LocalDensity.current.density
-        val bgColor = if (settings.overlayLocked) Color.Transparent else DesktopPalette.canvas.copy(alpha = 0.86f)
-        val dragModifier = if (!settings.overlayLocked) {
-            Modifier.pointerInput(density) {
-                detectDragGestures(
-                    onDragEnd = {
-                        onPositionChanged(
-                            windowState.position.x.value.roundToInt(),
-                            windowState.position.y.value.roundToInt()
-                        )
+        val latestLocked by rememberUpdatedState(settings.overlayLocked)
+        val latestOnPositionChanged by rememberUpdatedState(onPositionChanged)
+        val moveChannel = remember { Channel<Pair<Int, Int>>(Channel.CONFLATED) }
+
+        DisposableEffect(window) {
+            val listener = object : ComponentAdapter() {
+                override fun componentMoved(e: ComponentEvent?) {
+                    if (!latestLocked && window.isDisplayable) {
+                        moveChannel.trySend(window.x to window.y)
                     }
-                ) { change, dragAmount ->
-                    change.consume()
-                    val newX = windowState.position.x + (dragAmount.x / density).dp
-                    val newY = windowState.position.y + (dragAmount.y / density).dp
-                    windowState.position = WindowPosition(newX, newY)
                 }
             }
-        } else {
-            Modifier
+            window.addComponentListener(listener)
+            onDispose { window.removeComponentListener(listener) }
         }
+
+        LaunchedEffect(moveChannel) {
+            for (pos in moveChannel) {
+                delay(220)
+                var latest = pos
+                while (true) {
+                    val next = moveChannel.tryReceive().getOrNull() ?: break
+                    latest = next
+                }
+                if (!latestLocked) {
+                    latestOnPositionChanged(latest.first, latest.second)
+                }
+            }
+        }
+
+        val bgColor = if (settings.overlayLocked) Color.Transparent else DesktopPalette.canvas.copy(alpha = 0.86f)
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(dragModifier)
                 .background(bgColor, RoundedCornerShape(14.dp))
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center
         ) {
-            Column(
+            if (!settings.overlayLocked) {
+                WindowDraggableArea(modifier = Modifier.fillMaxSize())
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -309,6 +330,7 @@ fun OverlayLyricWindow(
                     }
                 }
             }
+        }
         }
     }
 }

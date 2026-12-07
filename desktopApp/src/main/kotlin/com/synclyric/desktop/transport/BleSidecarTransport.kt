@@ -468,8 +468,8 @@ class BleSidecarTransport(
                                 when (it.kind) {
                                     BleDeviceKind.ANDROID_SYNCLYRIC -> 0
                                     BleDeviceKind.IOS_AMS -> 1
-                                    BleDeviceKind.IOS_CLASSIC -> 2
-                                    BleDeviceKind.PAIRED_BLE -> 3
+                                    BleDeviceKind.PAIRED_BLE -> 2
+                                    BleDeviceKind.IOS_CLASSIC -> 3
                                     BleDeviceKind.UNKNOWN -> 4
                                 }
                             },
