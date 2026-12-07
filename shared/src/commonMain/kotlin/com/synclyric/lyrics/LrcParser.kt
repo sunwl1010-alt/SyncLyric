@@ -2,10 +2,24 @@ package com.synclyric.lyrics
 
 import kotlin.math.abs
 
+data class LyricWord(
+    val startMs: Long,
+    val durationMs: Long,
+    val startIndex: Int,
+    val endIndex: Int
+) {
+    fun progressAt(positionMs: Long): Float = when {
+        positionMs < startMs -> 0f
+        durationMs == 0L -> 1f
+        else -> ((positionMs.toDouble() - startMs) / durationMs).coerceIn(0.0, 1.0).toFloat()
+    }
+}
+
 data class LyricLine(
     val startMs: Long,
     val original: String,
-    val translated: String? = null
+    val translated: String? = null,
+    val words: List<LyricWord> = emptyList()
 )
 
 data class ParsedLyrics(
@@ -18,7 +32,7 @@ data class ParsedLyrics(
 }
 
 /**
- * Parses standard LRC files (including multi-timestamp lines and [offset:...] tags)
+ * Parses line-timed LRC and plain-text YRC/QRC (including [offset:...] tags)
  * and merges optional translated LRC tracks within a ±50ms alignment tolerance.
  */
 object LrcParser {
@@ -48,10 +62,15 @@ object LrcParser {
         )
     }
 
-    internal fun parseSingleTrack(raw: String): List<Pair<Long, String>> {
+    private fun parseSingleTrack(raw: String): List<LyricLine> {
+        val timedOffset = offsetTagRegex.findAll(raw).lastOrNull()?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        return TimedLyricParser.parse(raw, timedOffset).ifEmpty { parseLrcTrack(raw) }
+    }
+
+    private fun parseLrcTrack(raw: String): List<LyricLine> {
         if (raw.isBlank()) return emptyList()
         var globalOffsetMs = 0L
-        val entries = mutableListOf<Pair<Long, String>>()
+        val entries = mutableListOf<LyricLine>()
 
         raw.lineSequence().forEach { line ->
             val trimmed = line.trim()
@@ -77,44 +96,44 @@ object LrcParser {
                     else -> fracRaw.take(3).toLongOrNull() ?: 0L
                 }
                 val ts = (min * 60_000L + sec * 1_000L + ms - globalOffsetMs).coerceAtLeast(0L)
-                entries.add(ts to text)
+                entries.add(LyricLine(startMs = ts, original = text))
             }
         }
 
         // Keep chronological order; drop blank spacer lines only if all lines are blank,
         // otherwise keep empty lines as instrumental breaks when useful.
-        return entries.sortedBy { it.first }
+        return entries.sortedBy { it.startMs }
     }
 
     private fun mergeBilingual(
-        primary: List<Pair<Long, String>>,
-        translated: List<Pair<Long, String>>,
+        primary: List<LyricLine>,
+        translated: List<LyricLine>,
         toleranceMs: Long = 50L
     ): List<LyricLine> {
         if (translated.isEmpty()) {
-            return primary.map { (ts, text) -> LyricLine(startMs = ts, original = text) }
+            return primary
         }
 
         val usedTranslated = BooleanArray(translated.size)
-        return primary.map { (ts, text) ->
+        return primary.map { line ->
             var bestIdx = -1
             var bestDiff = Long.MAX_VALUE
             for (i in translated.indices) {
                 if (usedTranslated[i]) continue
-                val diff = abs(translated[i].first - ts)
+                val diff = abs(translated[i].startMs - line.startMs)
                 if (diff <= toleranceMs && diff < bestDiff) {
                     bestDiff = diff
                     bestIdx = i
                 }
-                if (translated[i].first - ts > toleranceMs) break
+                if (translated[i].startMs - line.startMs > toleranceMs) break
             }
             val transText = if (bestIdx >= 0) {
                 usedTranslated[bestIdx] = true
-                translated[bestIdx].second.takeIf { it.isNotBlank() && it != text }
+                translated[bestIdx].original.takeIf { it.isNotBlank() && it != line.original }
             } else {
                 null
             }
-            LyricLine(startMs = ts, original = text, translated = transText)
+            line.copy(translated = transText)
         }
     }
 

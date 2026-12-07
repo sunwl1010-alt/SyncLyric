@@ -1,5 +1,7 @@
 package com.synclyric.desktop.tray
 
+import com.synclyric.desktop.config.HotKeyAction
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,10 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -56,6 +56,8 @@ import androidx.compose.ui.window.rememberWindowState
 import com.synclyric.desktop.state.DesktopAppController
 import com.synclyric.desktop.state.DesktopUiState
 import com.synclyric.desktop.ui.DesktopIcons
+import com.synclyric.desktop.ui.DesktopPalette
+import com.synclyric.desktop.ui.DesktopTheme
 import com.synclyric.desktop.win32.Win32WindowHelper
 import com.synclyric.protocol.PlayStatus
 import com.synclyric.protocol.RemoteCommand
@@ -73,13 +75,6 @@ import javax.swing.SwingUtilities
 
 private const val POPUP_WIDTH_DP = 272
 private const val POPUP_HEIGHT_DP = 294
-
-private val TrayDarkColors = darkColorScheme(
-    primary = Color(0xFF38BDF8),
-    background = Color(0xFF131926),
-    surface = Color(0xFF1A2233),
-    onSurface = Color(0xFFF1F5F9)
-)
 
 @Composable
 fun ApplicationScope.AppTray(
@@ -222,7 +217,7 @@ private fun TrayPopupMenuWindow(
             }
         }
 
-        MaterialTheme(colorScheme = TrayDarkColors) {
+        DesktopTheme {
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
@@ -235,8 +230,8 @@ private fun TrayPopupMenuWindow(
                         }
                     },
                 shape = RoundedCornerShape(12.dp),
-                color = Color(0xF5141B29),
-                border = BorderStroke(1.dp, Color(0x3394A3B8)),
+                color = DesktopPalette.panel,
+                border = BorderStroke(1.dp, DesktopPalette.line),
                 shadowElevation = 10.dp
             ) {
                 Column(
@@ -250,8 +245,8 @@ private fun TrayPopupMenuWindow(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             val dotColor = when {
-                                state.connection.isConnected || state.isDemoMode -> Color(0xFF4ADE80)
-                                else -> Color(0xFFFBBF24)
+                                state.connection.isConnected || state.isDemoMode -> DesktopPalette.positive
+                                else -> DesktopPalette.warning
                             }
                             Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(dotColor))
                             Text(
@@ -262,7 +257,7 @@ private fun TrayPopupMenuWindow(
                                 },
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFF8FAFC),
+                                color = DesktopPalette.text,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -272,13 +267,13 @@ private fun TrayPopupMenuWindow(
                         Text(
                             text = sub,
                             fontSize = 11.sp,
-                            color = Color(0xFF94A3B8),
+                            color = DesktopPalette.muted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    HorizontalDivider(color = Color(0x2294A3B8), modifier = Modifier.padding(vertical = 2.dp))
+                    HorizontalDivider(color = DesktopPalette.line, modifier = Modifier.padding(vertical = 2.dp))
 
                     // Inline media controls
                     Row(
@@ -292,7 +287,7 @@ private fun TrayPopupMenuWindow(
                         TrayMediaButton(
                             icon = if (state.playStatus == PlayStatus.PLAYING) DesktopIcons.Pause else DesktopIcons.Play,
                             description = "播放/暂停",
-                            tint = Color(0xFF38BDF8)
+                            tint = DesktopPalette.accent
                         ) {
                             onRemoteCommand(RemoteCommand.TOGGLE_PLAY_PAUSE)
                         }
@@ -307,7 +302,7 @@ private fun TrayPopupMenuWindow(
                         }
                     }
 
-                    HorizontalDivider(color = Color(0x2294A3B8), modifier = Modifier.padding(vertical = 2.dp))
+                    HorizontalDivider(color = DesktopPalette.line, modifier = Modifier.padding(vertical = 2.dp))
 
                     TrayMenuRow(
                         icon = DesktopIcons.Settings,
@@ -317,22 +312,22 @@ private fun TrayPopupMenuWindow(
                     TrayMenuRow(
                         icon = DesktopIcons.VisibilityOff,
                         label = if (state.settings.overlayVisible) "隐藏悬浮歌词" else "显示悬浮歌词",
-                        shortcut = "Ctrl+Alt+L",
+                        shortcut = state.activeHotKeyLabel(HotKeyAction.TOGGLE_VISIBILITY),
                         onClick = onToggleVisibility
                     )
                     TrayMenuRow(
                         icon = if (state.settings.overlayLocked) DesktopIcons.LockOpen else DesktopIcons.Lock,
                         label = if (state.settings.overlayLocked) "解锁悬浮窗" else "锁定鼠标穿透",
-                        shortcut = "Ctrl+Alt+K",
+                        shortcut = state.activeHotKeyLabel(HotKeyAction.TOGGLE_LOCK),
                         onClick = onToggleLock
                     )
 
-                    HorizontalDivider(color = Color(0x2294A3B8), modifier = Modifier.padding(vertical = 2.dp))
+                    HorizontalDivider(color = DesktopPalette.line, modifier = Modifier.padding(vertical = 2.dp))
 
                     TrayMenuRow(
                         icon = null,
                         label = "退出 SyncLyric",
-                        labelColor = Color(0xFFFCA5A5),
+                        labelColor = DesktopPalette.error,
                         onClick = onExit
                     )
                 }
@@ -345,7 +340,7 @@ private fun TrayPopupMenuWindow(
 private fun TrayMediaButton(
     icon: ImageVector,
     description: String,
-    tint: Color = Color(0xFFE2E8F0),
+    tint: Color = DesktopPalette.text,
     onClick: () -> Unit
 ) {
     IconButton(onClick = onClick, modifier = Modifier.size(34.dp)) {
@@ -358,7 +353,7 @@ private fun TrayMenuRow(
     icon: ImageVector?,
     label: String,
     shortcut: String? = null,
-    labelColor: Color = Color(0xFFE2E8F0),
+    labelColor: Color = DesktopPalette.text,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -369,7 +364,7 @@ private fun TrayMenuRow(
             .fillMaxWidth()
             .padding(horizontal = 6.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (hovered) Color(0x2438BDF8) else Color.Transparent)
+            .background(if (hovered) DesktopPalette.selected else Color.Transparent)
             .hoverable(interactionSource)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -379,7 +374,7 @@ private fun TrayMenuRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = Color(0xFF94A3B8),
+                tint = DesktopPalette.muted,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(Modifier.width(10.dp))
@@ -398,7 +393,7 @@ private fun TrayMenuRow(
             Text(
                 text = shortcut,
                 fontSize = 11.sp,
-                color = Color(0xFF64748B)
+                color = DesktopPalette.muted
             )
         }
     }
@@ -414,11 +409,11 @@ private fun createTrayIconImage(): BufferedImage {
     val g = image.createGraphics()
     g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
 
-    g.color = AwtColor(0x0F, 0x17, 0x2A)
+    g.color = AwtColor(0x15, 0x19, 0x1B)
     g.fillRoundRect(4, 4, size - 8, size - 8, 16, 16)
 
     // Cyan eighth note drawn geometrically
-    g.color = AwtColor(0x38, 0xBD, 0xF8)
+    g.color = AwtColor(0xA4, 0xE6, 0xCE)
     g.fillOval(16, 36, 16, 13)
     g.fillRect(28, 16, 5, 25)
     val xs = intArrayOf(28, 46, 46, 28)

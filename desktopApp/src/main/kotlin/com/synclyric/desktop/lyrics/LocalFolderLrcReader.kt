@@ -10,12 +10,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Scans a user-specified directory for offline .lrc files matching common naming patterns:
- * "{artist} - {title}.lrc", "{title} - {artist}.lrc", or "{title}.lrc".
+ * Finds offline lyrics by artist and title, preferring word timing over line timing.
  */
 class LocalFolderLrcReader(
     private val dirProvider: () -> String
 ) : LocalLrcReader {
+    private val lyricExtensions = listOf("yrc", "qrc", "lrc")
 
     override suspend fun findLocalLyrics(track: TrackMetadata): ParsedLyrics? = withContext(Dispatchers.IO) {
         val dirPath = dirProvider().trim()
@@ -27,38 +27,41 @@ class LocalFolderLrcReader(
         val cleanArtist = MetadataNormalizer.cleanArtist(track.artist)
         val candidates = buildList {
             if (cleanArtist.isNotBlank()) {
-                add("$cleanArtist - $cleanTitle.lrc")
-                add("$cleanTitle - $cleanArtist.lrc")
+                add("$cleanArtist - $cleanTitle")
+                add("$cleanTitle - $cleanArtist")
             }
             if (track.artist.isNotBlank()) {
-                add("${track.artist} - ${track.title}.lrc")
-                add("${track.title} - ${track.artist}.lrc")
+                add("${track.artist} - ${track.title}")
+                add("${track.title} - ${track.artist}")
             }
-            add("$cleanTitle.lrc")
-            add("${track.title}.lrc")
+            add(cleanTitle)
+            add(track.title)
         }.distinct()
 
-        for (name in candidates) {
-            val direct = File(dir, sanitizeFileName(name))
-            if (direct.exists() && direct.isFile) {
-                val parsed = parseFile(direct)
-                if (parsed != null) return@withContext parsed
+        for (extension in lyricExtensions) {
+            for (name in candidates) {
+                val direct = File(dir, "${sanitizeFileName(name)}.$extension")
+                if (direct.isFile) {
+                    parseFile(direct)?.let { return@withContext it }
+                }
             }
         }
 
         // Case-insensitive fallback scan in the top-level directory
         val targetNormTitle = MetadataNormalizer.normalizeForKey(track.title)
         val targetNormArtist = MetadataNormalizer.normalizeForKey(track.artist)
-        val lrcFiles = dir.listFiles { f -> f.isFile && f.extension.equals("lrc", ignoreCase = true) }
+        if (targetNormTitle.isBlank()) return@withContext null
+        val lyricFiles = dir.listFiles { f -> f.isFile && f.extension.lowercase() in lyricExtensions }
             ?: return@withContext null
 
-        val matched = lrcFiles.firstOrNull { file ->
-            val base = MetadataNormalizer.normalizeForKey(file.nameWithoutExtension)
-            base == targetNormTitle ||
-                (targetNormArtist.isNotBlank() && base.contains(targetNormTitle) && base.contains(targetNormArtist))
-        } ?: return@withContext null
-
-        parseFile(matched)
+        lyricFiles.asSequence()
+            .filter { file ->
+                val base = MetadataNormalizer.normalizeForKey(file.nameWithoutExtension)
+                base == targetNormTitle ||
+                    (targetNormArtist.isNotBlank() && base.contains(targetNormTitle) && base.contains(targetNormArtist))
+            }
+            .sortedWith(compareBy({ lyricExtensions.indexOf(it.extension.lowercase()) }, { it.name }))
+            .firstNotNullOfOrNull(::parseFile)
     }
 
     private fun parseFile(file: File): ParsedLyrics? = runCatching {

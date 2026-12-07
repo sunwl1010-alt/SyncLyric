@@ -15,17 +15,19 @@ import com.synclyric.desktop.ui.panel.ControlPanelWindow
 import java.io.File
 import javax.swing.JOptionPane
 
-fun main() {
+fun main(args: Array<String>) {
+    val launchInBackground = "--background" in args
     val settingsStore = DesktopSettingsStore()
     val instanceGuard = SingleInstanceGuard(File(settingsStore.appDataDir, "synclyric.lock"))
     if (!instanceGuard.tryAcquire()) {
+        if (launchInBackground) return
         val existingPort = settingsStore.load().serverPort
         val activated = SingleInstanceGuard.notifyRunningInstance(existingPort)
         if (!activated) {
             runCatching {
                 JOptionPane.showMessageDialog(
                     null,
-                    "SyncLyric 已在后台运行，请点击右下角系统托盘图标或按 Ctrl+Alt+L 打开。",
+                    "SyncLyric 已在后台运行，请点击右下角系统托盘图标打开管理面板。",
                     "SyncLyric",
                     JOptionPane.INFORMATION_MESSAGE
                 )
@@ -41,8 +43,7 @@ fun main() {
 
             LaunchedEffect(controller) {
                 controller.start()
-                // Open control panel on first launch when no phone is connected yet
-                controller.openControlPanel()
+                if (!launchInBackground) controller.openControlPanel()
             }
 
             DisposableEffect(controller) {

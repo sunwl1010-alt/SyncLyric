@@ -1,11 +1,18 @@
 package com.synclyric.desktop.ui.panel
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalScrollbarStyle
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,28 +25,35 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import com.synclyric.desktop.config.HotKeyAction
 import com.synclyric.desktop.ui.DesktopIcons
+import com.synclyric.desktop.ui.DesktopPalette
+import com.synclyric.desktop.ui.DesktopTheme
+import com.synclyric.desktop.ui.PanelCard
+import com.synclyric.desktop.ui.timedLyricText
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,8 +62,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,30 +82,27 @@ import com.synclyric.protocol.LyricDisplayMode
 import com.synclyric.protocol.LyricFetchMode
 import com.synclyric.protocol.PlayStatus
 import com.synclyric.protocol.RemoteCommand
+import java.awt.Dimension
 import kotlin.math.roundToInt
 
-private val AppDarkColors = darkColorScheme(
-    primary = Color(0xFF38BDF8),
-    secondary = Color(0xFF818CF8),
-    background = Color(0xFF0F172A),
-    surface = Color(0xFF1E293B),
-    onBackground = Color(0xFFF1F5F9),
-    onSurface = Color(0xFFF1F5F9)
-)
+private enum class PanelPage(val label: String, val icon: ImageVector) {
+    CONNECTION("连接设备", DesktopIcons.Bluetooth),
+    PLAYBACK("播放与歌词", DesktopIcons.Play),
+    SEARCH("手动换词", DesktopIcons.Search),
+    SETTINGS("设置", DesktopIcons.Settings)
+}
 
 @Composable
-fun ControlPanelWindow(
-    state: DesktopUiState,
-    controller: DesktopAppController
-) {
+fun ControlPanelWindow(state: DesktopUiState, controller: DesktopAppController) {
     if (!state.panelOpen) return
 
-    val windowState = rememberWindowState(size = DpSize(760.dp, 620.dp))
+    val windowState = rememberWindowState(size = DpSize(960.dp, 720.dp))
     Window(
         onCloseRequest = { controller.closeControlPanel() },
         title = "SyncLyric 管理面板",
         state = windowState
     ) {
+        LaunchedEffect(Unit) { window.minimumSize = Dimension(760, 520) }
         LaunchedEffect(state.activationNonce) {
             if ((window.extendedState and java.awt.Frame.ICONIFIED) != 0) {
                 window.extendedState = window.extendedState and java.awt.Frame.ICONIFIED.inv()
@@ -96,28 +111,22 @@ fun ControlPanelWindow(
             window.requestFocus()
         }
 
-        MaterialTheme(colorScheme = AppDarkColors) {
-            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                var selectedTab by remember { mutableStateOf(0) }
-                val tabs = listOf("连接配对", "歌词与控播", "手动换词", "设置")
-
-                Column(modifier = Modifier.fillMaxSize()) {
-                    TopStatusHeader(state, controller)
-                    TabRow(selectedTabIndex = selectedTab) {
-                        tabs.forEachIndexed { idx, title ->
-                            Tab(
-                                selected = selectedTab == idx,
-                                onClick = { selectedTab = idx },
-                                text = { Text(title) }
-                            )
-                        }
-                    }
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
-                        when (selectedTab) {
-                            0 -> ConnectionTab(state, controller)
-                            1 -> LyricsAndControlsTab(state, controller)
-                            2 -> ManualSearchTab(state, controller)
-                            3 -> SettingsTab(state, controller)
+        DesktopTheme {
+            Surface(modifier = Modifier.fillMaxSize(), color = DesktopPalette.canvas) {
+                var page by remember { mutableStateOf(PanelPage.CONNECTION) }
+                Row(Modifier.fillMaxSize()) {
+                    PanelNavigation(page = page, onSelect = { page = it })
+                    Box(Modifier.fillMaxHeight().width(1.dp).background(DesktopPalette.line))
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        PanelHeader(page, state, controller)
+                        HorizontalDivider(color = DesktopPalette.line)
+                        Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp)) {
+                            when (page) {
+                                PanelPage.CONNECTION -> ConnectionTab(state, controller)
+                                PanelPage.PLAYBACK -> LyricsAndControlsTab(state, controller)
+                                PanelPage.SEARCH -> ManualSearchTab(state, controller)
+                                PanelPage.SETTINGS -> SettingsTab(state, controller)
+                            }
                         }
                     }
                 }
@@ -127,38 +136,90 @@ fun ControlPanelWindow(
 }
 
 @Composable
-private fun TopStatusHeader(state: DesktopUiState, controller: DesktopAppController) {
+private fun PanelNavigation(page: PanelPage, onSelect: (PanelPage) -> Unit) {
+    Column(
+        Modifier.width(176.dp).fillMaxHeight().background(DesktopPalette.navigation).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(34.dp).background(DesktopPalette.accent, RoundedCornerShape(9.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf(9, 17, 13).forEach { height ->
+                        Box(Modifier.width(3.dp).height(height.dp).background(DesktopPalette.onAccent, RoundedCornerShape(2.dp)))
+                    }
+                }
+            }
+            Text("SyncLyric", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp)
+        }
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            PanelPage.entries.forEach { entry ->
+                val selected = page == entry
+                val ink = if (selected) DesktopPalette.accent else DesktopPalette.muted
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                        .clip(MaterialTheme.shapes.small)
+                        .background(if (selected) DesktopPalette.selected else Color.Transparent)
+                        .selectable(selected = selected, onClick = { onSelect(entry) }, role = Role.Tab)
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(entry.icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
+                    Text(entry.label, color = ink, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PanelHeader(page: PanelPage, state: DesktopUiState, controller: DesktopAppController) {
+    val connected = state.connection.isConnected || state.isDemoMode
+    val status = when {
+        state.connection.isConnected -> "${state.connection.clientName} · ${state.connection.transportLabel}" +
+            state.connection.standbyLabel.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
+        state.isDemoMode -> "试听模式"
+        else -> "等待手机连接"
+    }
+
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF162033))
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
-            val standbySuffix = state.connection.standbyLabel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-            Text(
-                text = if (state.connection.isConnected) {
-                    "已连接：${state.connection.clientName} (${state.connection.transportLabel})$standbySuffix"
-                } else if (state.isDemoMode) {
-                    "试听模拟模式运行中"
-                } else {
-                    "等待手机连接 · 端口 ${state.connection.boundPort}"
-                },
-                fontWeight = FontWeight.Bold,
-                color = if (state.connection.isConnected || state.isDemoMode) Color(0xFF4ADE80) else Color(0xFFFBBF24)
-            )
-            val trackDesc = state.currentTrack?.let { "${it.title} - ${it.artist}" } ?: "当前无播放曲目"
-            Text(text = trackDesc, fontSize = 13.sp, color = Color(0xFF94A3B8))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(page.label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val color = if (connected) DesktopPalette.positive else DesktopPalette.outline
+                Box(Modifier.size(7.dp).background(color, CircleShape))
+                Text(status, style = MaterialTheme.typography.bodySmall, color = DesktopPalette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            state.currentTrack?.let { track ->
+                Text(
+                    text = listOf(track.title, track.artist).filter(String::isNotBlank).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { controller.toggleOverlayLock() }) {
-                Text(if (state.settings.overlayLocked) "解锁悬浮窗" else "锁定穿透")
-            }
-            OutlinedButton(onClick = { controller.toggleOverlayVisibility() }) {
-                Text(if (state.settings.overlayVisible) "隐藏歌词" else "显示歌词")
-            }
+        OutlinedButton(onClick = { controller.toggleOverlayLock() }) {
+            Icon(
+                if (state.settings.overlayLocked) DesktopIcons.Lock else DesktopIcons.LockOpen,
+                contentDescription = null, modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(if (state.settings.overlayLocked) "解除穿透" else "锁定穿透")
+        }
+        FilledTonalButton(onClick = { controller.toggleOverlayVisibility() }) {
+            Text(if (state.settings.overlayVisible) "隐藏歌词" else "显示歌词")
         }
     }
 }
@@ -167,12 +228,9 @@ private fun TopStatusHeader(state: DesktopUiState, controller: DesktopAppControl
 private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppController) {
     val qrBitmap = remember(state.pairingQrPayload) { QrCodeGenerator.generate(state.pairingQrPayload) }
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    ScrollablePanel {
         if (state.bluetoothLyricsWarning) {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF7C2D12))) {
+            Card(colors = CardDefaults.cardColors(containerColor = DesktopPalette.warningSurface)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -181,7 +239,8 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
                     Text(
                         text = "检测到手机歌名正在被「车载蓝牙歌词」高频替换，已暂停误搜，请在手机音乐软件中关闭蓝牙歌词开关。",
                         modifier = Modifier.weight(1f),
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        color = DesktopPalette.warning
                     )
                     TextButton(onClick = { controller.dismissBluetoothWarning() }) {
                         Text("知道了")
@@ -191,17 +250,19 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
         }
 
         if (!state.settings.overlayVisible) {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1E3A5F))) {
+            Card(colors = CardDefaults.cardColors(containerColor = DesktopPalette.selected)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "桌面悬浮歌词当前处于隐藏状态，按 Ctrl+Alt+L 或点击右侧即可恢复显示。",
+                        text = state.activeHotKeyLabel(HotKeyAction.TOGGLE_VISIBILITY)?.let {
+                            "悬浮歌词已隐藏，按 $it 可恢复显示。"
+                        } ?: "悬浮歌词已隐藏。",
                         modifier = Modifier.weight(1f),
                         fontSize = 13.sp,
-                        color = Color(0xFFE0F2FE)
+                        color = DesktopPalette.text
                     )
                     TextButton(onClick = { controller.toggleOverlayVisibility() }) {
                         Text("立即显示")
@@ -212,7 +273,7 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
 
         BleConnectionCard(state = state, controller = controller)
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        PanelCard(Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -226,7 +287,7 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
                     )
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                    Text("局域网 Wi-Fi 配对信息", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text("Wi-Fi 配对", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     Text("电脑 IP：${state.connection.lanIp}:${state.connection.boundPort}")
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("配对 PIN：${state.settings.pairingToken}", fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -236,29 +297,29 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
                         }
                     }
                     Text(
-                        "用手机端「扫码配对」或手机自带相机扫码即可一扫即连；也可自动发现后手动填 PIN。",
+                        "在 Android 伴侣端扫码配对，或在发现电脑后输入 PIN。",
                         fontSize = 12.sp,
-                        color = Color(0xFF94A3B8)
+                        color = DesktopPalette.muted
                     )
                 }
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        PanelCard(Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("USB 数据线直连（完全无视公司内网隔离与防火墙）", fontWeight = FontWeight.SemiBold)
+                Text("Android USB 连接", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = { controller.setupAdbReverse() }) {
                         Icon(DesktopIcons.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("一键配置 USB adb reverse")
+                        Text("配置 USB 连接")
                     }
                     OutlinedButton(onClick = { controller.toggleDemoTrack() }) {
-                        Text(if (state.isDemoMode) "停止试听模拟" else "试听模拟歌曲（无需手机测试）")
+                        Text(if (state.isDemoMode) "停止试听模拟" else "试听示例")
                     }
                 }
                 if (state.adbStatusMessage.isNotBlank()) {
-                    Text(state.adbStatusMessage, fontSize = 13.sp, color = Color(0xFF7DD3FC))
+                    Text(state.adbStatusMessage, fontSize = 13.sp, color = DesktopPalette.accent)
                 }
             }
         }
@@ -268,7 +329,7 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
 @Composable
 private fun BleConnectionCard(state: DesktopUiState, controller: DesktopAppController) {
     val ble = state.bleState
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    PanelCard(Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -279,26 +340,26 @@ private fun BleConnectionCard(state: DesktopUiState, controller: DesktopAppContr
                     Icon(
                         DesktopIcons.Bluetooth,
                         contentDescription = null,
-                        tint = Color(0xFF38BDF8),
+                        tint = DesktopPalette.accent,
                         modifier = Modifier.size(18.dp)
                     )
-                    Text("蓝牙 BLE 直连（iPhone 免装 App / Android 纯蓝牙）", fontWeight = FontWeight.SemiBold)
+                    Text("蓝牙连接", fontWeight = FontWeight.SemiBold)
                 }
                 Text(
                     text = if (ble.adapterAvailable) "适配器就绪" else "未检测到蓝牙适配器",
                     fontSize = 12.sp,
-                    color = if (ble.adapterAvailable) Color(0xFF4ADE80) else Color(0xFFFBBF24)
+                    color = if (ble.adapterAvailable) DesktopPalette.positive else DesktopPalette.warning
                 )
             }
 
             Text(
                 text = ble.statusMessage.ifBlank { ble.adapterMessage },
                 fontSize = 13.sp,
-                color = Color(0xFFCBD5E1)
+                color = DesktopPalette.text
             )
 
             if (ble.lastError.isNotBlank()) {
-                Text(ble.lastError, fontSize = 12.sp, color = Color(0xFFFCA5A5))
+                Text(ble.lastError, fontSize = 12.sp, color = DesktopPalette.error)
             }
 
             ble.connectedDevice?.let { dev ->
@@ -308,7 +369,7 @@ private fun BleConnectionCard(state: DesktopUiState, controller: DesktopAppContr
                     else -> "BLE 已连接"
                 }
                 Surface(
-                    color = Color(0xFF0F172A),
+                    color = DesktopPalette.inset,
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -318,8 +379,8 @@ private fun BleConnectionCard(state: DesktopUiState, controller: DesktopAppContr
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("${dev.name} (${dev.address})", fontWeight = FontWeight.Medium, color = Color(0xFF4ADE80))
-                            Text("$kindDesc · MTU ${ble.negotiatedMtu}", fontSize = 12.sp, color = Color(0xFF94A3B8))
+                            Text("${dev.name} (${dev.address})", fontWeight = FontWeight.Medium, color = DesktopPalette.positive)
+                            Text("$kindDesc · MTU ${ble.negotiatedMtu}", fontSize = 12.sp, color = DesktopPalette.muted)
                         }
                         OutlinedButton(onClick = { controller.disconnectBleDevice() }) {
                             Text("断开蓝牙")
@@ -342,7 +403,7 @@ private fun BleConnectionCard(state: DesktopUiState, controller: DesktopAppContr
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("自动重连上次设备", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                    Text("自动重连上次设备", fontSize = 12.sp, color = DesktopPalette.text)
                     Switch(
                         checked = state.settings.bleAutoReconnect,
                         onCheckedChange = { controller.setBleAutoReconnect(it) }
@@ -363,7 +424,7 @@ private fun BleConnectionCard(state: DesktopUiState, controller: DesktopAppContr
                         val signalText = if (dev.paired) "已配对" else "RSSI ${dev.rssi} dBm"
                         val isCurrent = ble.connectedDevice?.address?.equals(dev.address, ignoreCase = true) == true
                         Surface(
-                            color = Color(0xFF0F172A),
+                            color = DesktopPalette.inset,
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -377,7 +438,7 @@ private fun BleConnectionCard(state: DesktopUiState, controller: DesktopAppContr
                                     Text(
                                         "${dev.address} · $kindLabel · $signalText",
                                         fontSize = 11.sp,
-                                        color = Color(0xFF94A3B8)
+                                        color = DesktopPalette.muted
                                     )
                                 }
                                 Button(
@@ -393,15 +454,16 @@ private fun BleConnectionCard(state: DesktopUiState, controller: DesktopAppContr
             }
 
             Text(
-                "iPhone 无需安装 App，先在 Windows「设置 → 蓝牙」配对后再点击扫描连接；Android 在伴侣 App 切至「蓝牙 BLE」即可免网络同步与手机代查歌词。",
+                "iPhone 在 Windows 完成 BLE 配对后扫描。Android 在伴侣端选择「蓝牙 BLE」。",
                 fontSize = 12.sp,
-                color = Color(0xFF94A3B8)
+                color = DesktopPalette.muted
             )
         }
     }
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun LyricsAndControlsTab(state: DesktopUiState, controller: DesktopAppController) {
     val lines = state.parsedLyrics?.lines.orEmpty()
     val listState = rememberLazyListState()
@@ -413,16 +475,16 @@ private fun LyricsAndControlsTab(state: DesktopUiState, controller: DesktopAppCo
     }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { controller.sendRemoteCommand(RemoteCommand.PREVIOUS) }) {
                     Icon(DesktopIcons.SkipPrevious, "上一首")
                 }
-                IconButton(onClick = { controller.sendRemoteCommand(RemoteCommand.TOGGLE_PLAY_PAUSE) }) {
+                FilledIconButton(onClick = { controller.sendRemoteCommand(RemoteCommand.TOGGLE_PLAY_PAUSE) }) {
                     Icon(
                         if (state.playStatus == PlayStatus.PLAYING) DesktopIcons.Pause else DesktopIcons.Play,
                         "播放/暂停"
@@ -458,10 +520,11 @@ private fun LyricsAndControlsTab(state: DesktopUiState, controller: DesktopAppCo
             }
         }
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
         ) {
             Text("时间轴微调 (${state.offsetMs} ms)：", fontSize = 13.sp)
             OutlinedButton(onClick = { controller.adjustOffset(-500L) }) { Text("-500ms") }
@@ -469,8 +532,9 @@ private fun LyricsAndControlsTab(state: DesktopUiState, controller: DesktopAppCo
             OutlinedButton(onClick = { controller.resetOffset() }) { Text("归零") }
             OutlinedButton(onClick = { controller.adjustOffset(100L) }) { Text("+100ms") }
             OutlinedButton(onClick = { controller.adjustOffset(500L) }) { Text("+500ms") }
-            Spacer(Modifier.weight(1f))
-            Text("词源：${state.sourceTier}", fontSize = 12.sp, color = Color(0xFF94A3B8))
+            if (state.parsedLyrics != null) {
+                Text("词源 · ${state.sourceTier}", fontSize = 12.sp, color = DesktopPalette.muted)
+            }
         }
 
         HorizontalDivider()
@@ -478,8 +542,8 @@ private fun LyricsAndControlsTab(state: DesktopUiState, controller: DesktopAppCo
         if (lines.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    if (state.isSearchingLyrics) "正在检索歌词..." else "暂无歌词，可在「手动换词」中指定或切换试听模式",
-                    color = Color(0xFF94A3B8)
+                    if (state.isSearchingLyrics) "正在检索歌词..." else "暂无歌词。可在「手动换词」中搜索。",
+                    color = DesktopPalette.muted
                 )
             }
         } else {
@@ -489,19 +553,21 @@ private fun LyricsAndControlsTab(state: DesktopUiState, controller: DesktopAppCo
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(if (isActive) Color(0x3338BDF8) else Color.Transparent, RoundedCornerShape(6.dp))
+                            .background(if (isActive) DesktopPalette.selected else Color.Transparent, RoundedCornerShape(6.dp))
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
+                        val timedLine = line.takeIf { isActive && state.settings.overlayAppearance.wordHighlight && it.words.isNotEmpty() }
+                        val lyricColor = if (isActive && timedLine == null) DesktopPalette.accent else DesktopPalette.text
                         Text(
-                            text = line.original.ifBlank { "♪" },
+                            text = timedLyricText(line.original.ifBlank { "♪" }, timedLine, state.positionMs, lyricColor, DesktopPalette.accent),
                             fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                            color = if (isActive) Color(0xFF38BDF8) else Color(0xFFE2E8F0),
+                            color = lyricColor,
                             fontSize = if (isActive) 16.sp else 14.sp
                         )
                         if (!line.translated.isNullOrBlank()) {
                             Text(
                                 text = line.translated!!,
-                                color = if (isActive) Color(0xFFBAE6FD) else Color(0xFF94A3B8),
+                                color = if (isActive) DesktopPalette.accent else DesktopPalette.muted,
                                 fontSize = 12.sp
                             )
                         }
@@ -547,12 +613,9 @@ private fun ManualSearchTab(state: DesktopUiState, controller: DesktopAppControl
             LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(state.manualCandidates) { _, scored ->
                     val c = scored.candidate
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            controller.bindManualCandidate(c)
-                        }
-                    ) {
+                    PanelCard(Modifier.fillMaxWidth().clickable(enabled = state.currentTrack != null) {
+                        controller.bindManualCandidate(c)
+                    }) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -563,7 +626,7 @@ private fun ManualSearchTab(state: DesktopUiState, controller: DesktopAppControl
                                 Text(
                                     "来源: ${c.providerId} · 专辑: ${c.album.ifBlank { "-" }} · 时长: ${c.durationMs / 1000}s · 匹配分: ${scored.score.roundToInt()}",
                                     fontSize = 12.sp,
-                                    color = Color(0xFF94A3B8)
+                                    color = DesktopPalette.muted
                                 )
                             }
                             Button(
@@ -584,87 +647,78 @@ private fun ManualSearchTab(state: DesktopUiState, controller: DesktopAppControl
 private fun SettingsTab(state: DesktopUiState, controller: DesktopAppController) {
     var offlineDir by remember(state.settings.offlineLrcDir) { mutableStateOf(state.settings.offlineLrcDir) }
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text("受限办公网搜词策略", fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = state.settings.fetchMode == LyricFetchMode.AUTO_FALLBACK,
-                onClick = { controller.updateFetchMode(LyricFetchMode.AUTO_FALLBACK) },
-                label = { Text("自动降级（推荐）") }
-            )
-            FilterChip(
-                selected = state.settings.fetchMode == LyricFetchMode.ALWAYS_MOBILE,
-                onClick = { controller.updateFetchMode(LyricFetchMode.ALWAYS_MOBILE) },
-                label = { Text("始终手机代查") }
-            )
-            FilterChip(
-                selected = state.settings.fetchMode == LyricFetchMode.DESKTOP_ONLY,
-                onClick = { controller.updateFetchMode(LyricFetchMode.DESKTOP_ONLY) },
-                label = { Text("仅电脑直连") }
-            )
-        }
+    ScrollablePanel {
+        HotKeySettingsCard(state, controller)
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = offlineDir,
-                onValueChange = { offlineDir = it },
-                label = { Text("本地离线 .lrc 文件夹路径（可选，L0 优先检索）") },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            Button(onClick = { controller.updateOfflineLrcDir(offlineDir) }) {
-                Text("保存")
-            }
-        }
+        OverlayAppearanceCard(state, controller)
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("悬浮歌词字号：${state.settings.fontSizeSp.roundToInt()} sp")
-            Slider(
-                value = state.settings.fontSizeSp,
-                onValueChange = { controller.updateFontSize(it) },
-                valueRange = 16f..40f,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Text("锁定悬浮窗（鼠标完全穿透）")
-            Switch(checked = state.settings.overlayLocked, onCheckedChange = { controller.toggleOverlayLock() })
-        }
-
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("词源健康与 10 分钟熔断状态", fontWeight = FontWeight.Medium)
-                    TextButton(onClick = { controller.resetCircuitBreakers() }) {
-                        Text("重置所有熔断")
+        PanelCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("歌词来源", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        LyricFetchMode.AUTO_FALLBACK to "自动降级",
+                        LyricFetchMode.ALWAYS_MOBILE to "始终手机代查",
+                        LyricFetchMode.DESKTOP_ONLY to "仅电脑直连"
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = state.settings.fetchMode == mode,
+                            onClick = { controller.updateFetchMode(mode) },
+                            label = { Text(label) }
+                        )
                     }
                 }
-                state.circuitStates.forEach { cs ->
-                    val statusText = if (!cs.isOpen) {
-                        "正常"
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = offlineDir,
+                        onValueChange = { offlineDir = it },
+                        label = { Text("本地歌词文件夹（LRC / YRC / QRC）") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = { controller.updateOfflineLrcDir(offlineDir) }) { Text("保存") }
+                }
+                HorizontalDivider(color = DesktopPalette.line, modifier = Modifier.padding(top = 6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("歌词源状态", Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                    TextButton(onClick = { controller.resetCircuitBreakers() }) { Text("重置熔断") }
+                }
+                state.circuitStates.forEach { source ->
+                    val status = if (source.isOpen) {
+                        "暂停查询 · ${source.reason} · 剩余 ${source.remainingMs / 1000} 秒"
                     } else {
-                        "熔断中 (${cs.reason}) · 剩余 ${cs.remainingMs / 1000}s"
+                        "正常"
                     }
-                    Text("${cs.providerId}：$statusText", fontSize = 13.sp, color = if (cs.isOpen) Color(0xFFFCA5A5) else Color(0xFF86EFAC))
+                    Text(
+                        "${source.providerId} · $status",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (source.isOpen) DesktopPalette.error else DesktopPalette.positive
+                    )
                 }
             }
         }
+    }
+}
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(state.hotkeyStatusMessage.ifBlank { "全局快捷键" }, fontWeight = FontWeight.Medium)
-                Text("Ctrl + Alt + L：老板键（秒隐 / 恢复悬浮歌词）", fontSize = 12.sp, color = Color(0xFF94A3B8))
-                Text("Ctrl + Alt + K：切换锁定 / 鼠标穿透", fontSize = 12.sp, color = Color(0xFF94A3B8))
-                Text("Ctrl + Alt + Space / Left / Right / Up / Down：播放暂停 / 上一首 / 下一首 / 音量调节", fontSize = 12.sp, color = Color(0xFF94A3B8))
-            }
+@Composable
+private fun ScrollablePanel(content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(end = 12.dp).verticalScroll(scroll),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content
+        )
+        if (scroll.maxValue > 0) {
+            VerticalScrollbar(
+                adapter = rememberScrollbarAdapter(scroll),
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                style = LocalScrollbarStyle.current.copy(
+                    thickness = 6.dp,
+                    unhoverColor = DesktopPalette.outline,
+                    hoverColor = DesktopPalette.muted
+                )
+            )
         }
     }
 }

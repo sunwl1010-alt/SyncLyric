@@ -1,5 +1,8 @@
 package com.synclyric.desktop.ui.overlay
 
+import com.synclyric.desktop.config.HotKeyAction
+import com.synclyric.desktop.config.OverlayLayout
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,20 +22,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import com.synclyric.desktop.ui.DesktopIcons
+import com.synclyric.desktop.ui.DesktopPalette
+import com.synclyric.desktop.ui.timedLyricText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.platform.SystemFont
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
@@ -49,6 +61,7 @@ import com.synclyric.protocol.RemoteCommand
 import kotlin.math.roundToInt
 
 @Composable
+@OptIn(ExperimentalTextApi::class)
 fun OverlayLyricWindow(
     state: DesktopUiState,
     onToggleLock: () -> Unit,
@@ -58,8 +71,18 @@ fun OverlayLyricWindow(
     onPositionChanged: (Int, Int) -> Unit
 ) {
     val settings = state.settings
+    val appearance = settings.overlayAppearance
+    val primaryColor = Color(appearance.preset.textArgb)
+    val secondaryColor = Color(appearance.preset.secondaryArgb)
+    val highlight = Color(appearance.preset.accentArgb)
+    val fontFamily = remember(appearance.fontName) {
+        if (appearance.fontName.isBlank()) FontFamily.Default else FontFamily(
+            SystemFont(appearance.fontName, weight = FontWeight.Medium),
+            SystemFont(appearance.fontName, weight = FontWeight.SemiBold)
+        )
+    }
     val windowState = rememberWindowState(
-        size = DpSize(settings.overlayWidth.dp, 138.dp),
+        size = DpSize(appearance.layout.widthDp(settings.overlayWidth).dp, appearance.layout.heightDp.dp),
         position = WindowPosition(settings.overlayX.dp, settings.overlayY.dp)
     )
 
@@ -74,6 +97,10 @@ fun OverlayLyricWindow(
         focusable = false,
         state = windowState
     ) {
+        LaunchedEffect(appearance.layout) {
+            windowState.size = DpSize(appearance.layout.widthDp(settings.overlayWidth).dp, appearance.layout.heightDp.dp)
+            windowState.position = WindowPosition(settings.overlayX.dp, settings.overlayY.dp)
+        }
         LaunchedEffect(window, settings.overlayLocked, settings.overlayVisible) {
             Win32WindowHelper.applyOverlayStyles(window, clickThrough = settings.overlayLocked)
         }
@@ -126,7 +153,7 @@ fun OverlayLyricWindow(
         }
 
         val density = LocalDensity.current.density
-        val bgColor = if (settings.overlayLocked) Color.Transparent else Color(0xCC121620)
+        val bgColor = if (settings.overlayLocked) Color.Transparent else DesktopPalette.canvas.copy(alpha = 0.86f)
         val dragModifier = if (!settings.overlayLocked) {
             Modifier.pointerInput(density) {
                 detectDragGestures(
@@ -183,8 +210,8 @@ fun OverlayLyricWindow(
                         )
                         MiniControlIcon(
                             icon = if (settings.overlayLocked) DesktopIcons.Lock else DesktopIcons.LockOpen,
-                            description = "锁定鼠标穿透 (Ctrl+Alt+K)",
-                            tint = Color(0xFF7DD3FC),
+                            description = listOfNotNull("锁定鼠标穿透", state.activeHotKeyLabel(HotKeyAction.TOGGLE_LOCK)).joinToString(" · "),
+                            tint = DesktopPalette.accent,
                             onClick = onToggleLock
                         )
                         MiniControlIcon(
@@ -194,30 +221,36 @@ fun OverlayLyricWindow(
                         )
                         MiniControlIcon(
                             icon = DesktopIcons.VisibilityOff,
-                            description = "隐藏 (Ctrl+Alt+L)",
+                            description = listOfNotNull("隐藏", state.activeHotKeyLabel(HotKeyAction.TOGGLE_VISIBILITY)).joinToString(" · "),
                             onClick = onToggleVisibility
                         )
                     }
                     Spacer(Modifier.height(2.dp))
                 }
 
-                if (primaryText.isNotEmpty()) {
+                val track = state.currentTrack
+                if (appearance.layout == OverlayLayout.ALBUM_CARD && track != null) {
+                    AlbumTrackCard(track, settings.offlineLrcDir, primaryColor, secondaryColor, highlight, fontFamily)
+                } else if (primaryText.isNotEmpty()) {
+                    val timedLine = activeLine?.takeIf {
+                        appearance.wordHighlight && it.original == primaryText && it.words.isNotEmpty()
+                    }
+                    val visibleSecondary = secondaryText.takeIf { appearance.layout == OverlayLayout.DOUBLE_LINE }
                     AnimatedContent(
-                        targetState = primaryText to secondaryText,
+                        targetState = Triple(primaryText, visibleSecondary, timedLine),
                         transitionSpec = { fadeIn() togetherWith fadeOut() },
                         label = "lyricTransition"
-                    ) { (mainLine, subLine) ->
+                    ) { (mainLine, subLine, wordLine) ->
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(
-                                text = mainLine,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
+                            OverlayLine(
+                                text = timedLyricText(mainLine, wordLine, state.positionMs, primaryColor, highlight),
+                                outlineDp = appearance.outlineDp,
                                 style = TextStyle(
-                                    color = Color(0xFFF8FAFC),
+                                    color = primaryColor,
+                                    fontFamily = fontFamily,
                                     fontSize = settings.fontSizeSp.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     shadow = Shadow(
@@ -229,13 +262,12 @@ fun OverlayLyricWindow(
                             )
                             if (!subLine.isNullOrBlank()) {
                                 Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = subLine,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
+                                OverlayLine(
+                                    text = AnnotatedString(subLine),
+                                    outlineDp = appearance.outlineDp * 0.7f,
                                     style = TextStyle(
-                                        color = Color(0xFFCBD5E1),
+                                        color = secondaryColor,
+                                        fontFamily = fontFamily,
                                         fontSize = (settings.fontSizeSp * 0.68f).coerceAtLeast(13f).sp,
                                         fontWeight = FontWeight.Medium,
                                         shadow = Shadow(
@@ -254,11 +286,30 @@ fun OverlayLyricWindow(
     }
 }
 
+@OptIn(ExperimentalTextApi::class)
+@Composable
+private fun OverlayLine(text: AnnotatedString, outlineDp: Float, style: TextStyle) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        if (outlineDp > 0f) {
+            val width = with(LocalDensity.current) { outlineDp.dp.toPx() }
+            Text(
+                text = text.text,
+                modifier = Modifier.clearAndSetSemantics {},
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                style = style.copy(color = Color.Black, shadow = null, drawStyle = Stroke(width = width, join = StrokeJoin.Round))
+            )
+        }
+        Text(text = text, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = style)
+    }
+}
+
 @Composable
 private fun MiniControlIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     description: String,
-    tint: Color = Color(0xFFE2E8F0),
+    tint: Color = DesktopPalette.text,
     onClick: () -> Unit
 ) {
     IconButton(

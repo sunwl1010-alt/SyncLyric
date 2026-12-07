@@ -114,6 +114,17 @@ Set-AppShortcut `
     -WorkingDirectory $InstallDirPath `
     -Description "SyncLyric Desktop"
 
+$uninstallRegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SyncLyric"
+if (-not (Test-Path $uninstallRegPath)) {
+    New-Item -Path $uninstallRegPath -Force | Out-Null
+}
+Set-ItemProperty -Path $uninstallRegPath -Name "DisplayName" -Value "SyncLyric"
+Set-ItemProperty -Path $uninstallRegPath -Name "Publisher" -Value "SyncLyric"
+Set-ItemProperty -Path $uninstallRegPath -Name "InstallLocation" -Value $InstallDirPath
+Set-ItemProperty -Path $uninstallRegPath -Name "DisplayIcon" -Value $exePath
+Set-ItemProperty -Path $uninstallRegPath -Name "NoModify" -Value 1 -Type DWord
+Set-ItemProperty -Path $uninstallRegPath -Name "NoRepair" -Value 1 -Type DWord
+
 if ($Launch) {
     Start-Process -FilePath $exePath -WorkingDirectory $InstallDirPath
 }

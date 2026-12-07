@@ -76,6 +76,8 @@ dependencies {
     testImplementation(libs.ktor.client.websockets)
 }
 
+val desktopPackageVersion = "1.3.0"
+
 compose.desktop {
     application {
         mainClass = "com.synclyric.desktop.MainKt"
@@ -88,9 +90,9 @@ compose.desktop {
         }
 
         nativeDistributions {
-            targetFormats(TargetFormat.Msi, TargetFormat.Exe)
+            targetFormats(TargetFormat.Msi)
             packageName = "SyncLyric"
-            packageVersion = "1.1.1"
+            packageVersion = desktopPackageVersion
             appResourcesRootDir.set(generatedAppResourcesDir)
 
             modules(
@@ -113,4 +115,46 @@ compose.desktop {
             }
         }
     }
+}
+
+val installerDir = rootProject.layout.projectDirectory.dir("installer")
+val releaseDistDir = layout.buildDirectory.dir("compose/binaries/main-release/app/SyncLyric")
+val releaseSetupExe = layout.buildDirectory.file("compose/binaries/main-release/exe/SyncLyric-$desktopPackageVersion-Setup.exe")
+
+val packageReleaseSetupExe by tasks.registering(Exec::class) {
+    onlyIf { isWindowsHost }
+    dependsOn("createReleaseDistributable")
+    inputs.dir(installerDir.dir("src"))
+    inputs.file(installerDir.file("build.ps1"))
+    inputs.dir(releaseDistDir)
+    outputs.file(releaseSetupExe)
+
+    doFirst {
+        val iconFile = layout.buildDirectory.dir("compose/default-resources").get().asFile
+            .walkTopDown()
+            .firstOrNull { it.isFile && it.name.equals("default-icon-windows.ico", ignoreCase = true) }
+        val args = mutableListOf(
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            installerDir.file("build.ps1").asFile.absolutePath,
+            "-DistDir",
+            releaseDistDir.get().asFile.absolutePath,
+            "-OutExe",
+            releaseSetupExe.get().asFile.absolutePath,
+            "-Version",
+            desktopPackageVersion
+        )
+        if (iconFile != null) {
+            args.add("-IconPath")
+            args.add(iconFile.absolutePath)
+        }
+        commandLine(args)
+    }
+}
+
+val packageReleaseExe by tasks.registering {
+    dependsOn(packageReleaseSetupExe)
 }

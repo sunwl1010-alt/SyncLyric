@@ -9,6 +9,7 @@
   - **Android**：轻量伴侣 App 通过 `MediaSession` 采集任意音乐 App 播放状态，支持 **BLE GATT** 主通道及 **LAN Wi-Fi（mDNS 自动发现 + 内置扫码 / `synclyric://` 系统相机一扫即连）/ USB (`adb reverse`) WebSocket** 备选通道，无视公司内网隔离。
 - **多源双语歌词引擎（支持受限办公网自适应降级）**：聚合网易云音乐、QQ音乐与 LRCLIB 兜底，支持本地 SQLite 缓存、拦截页熔断降级、Android 伴侣手机代查回传 LRC 及本地离线 `.lrc` 目录兜底，并具备单调时钟 60fps 外推、时间轴微调与手动换词绑定。
 - **办公低打扰设计**：透明置顶悬浮条支持锁定鼠标穿透（`WS_EX_TRANSPARENT`）、隐藏任务栏与 `Alt+Tab`（`WS_EX_TOOLWINDOW`）、不抢工作焦点（`WS_EX_NOACTIVATE`）及老板键一键秒隐（`Ctrl+Alt+L`）。
+- **可配置的全局热键**：在 Windows 客户端的「设置 → 全局热键」中可修改组合键、单独停用某项或关闭全部热键。修改即时生效，重启后保留。
 - **KMP 统一技术栈**：基于 **Kotlin Multiplatform + Compose Multiplatform**（`:shared` + `:desktopApp` + `:androidApp`），Windows 蓝牙底层通过轻量原生 **WinRT BLE Sidecar** 隔离。
 
 ## 当前进度
@@ -29,16 +30,21 @@
   powershell -ExecutionPolicy Bypass -File .\win-ble-bridge\build.ps1
   ```
   生成路径：`win-ble-bridge/bin/win-ble-bridge.exe`（构建桌面端时会自动打包至 `app/resources/win-ble-bridge.exe`）
-- **打包 ProGuard 瘦身版标准 Windows 安装包 `.exe`**（适合有管理员权限的环境分发使用）：
+- **打包快速自解压 Windows 安装包 `.exe`**（无需管理员权限，自动识别并覆盖已安装目录、实时进度条、彻底绕开 `Config.Msi Error: 5`）：
   ```powershell
   .\gradlew.bat :desktopApp:packageReleaseExe
   ```
-  生成路径：`desktopApp/build/compose/binaries/main-release/exe/SyncLyric-<version>.exe`（已移除大型扩展图标库并启用 ProGuard 裁剪；升级安装需递增 `packageVersion`。注意：若在无管理员权限的电脑上将安装包安装/覆盖到非 `C:` 盘如 `D:\`，Windows Installer 可能因无权修改 `D:\Config.Msi` 权限而报 `Error: 5`，此时请改用上方的 `scripts/install-desktop.ps1`）。
+  生成路径：`desktopApp/build/compose/binaries/main-release/exe/SyncLyric-<version>-Setup.exe`（已移除大型扩展图标库并启用 ProGuard 裁剪；不依赖 Windows Installer `msiexec`，可直接安装到 `D:\SyncLyric` 或任意可写目录，并在覆盖更新时自动记住原安装路径）。
 - **打包免安装绿色便携版**（无需运行安装器）：
   ```powershell
   .\gradlew.bat :desktopApp:createReleaseDistributable
   ```
   生成路径：`desktopApp/build/compose/binaries/main-release/app/SyncLyric/SyncLyric.exe`
+- **构建 Windows MSI 和 Android Release APK**：
+  ```powershell
+  .\gradlew.bat :desktopApp:packageReleaseMsi :androidApp:assembleRelease
+  ```
+  MSI 位于 `desktopApp/build/compose/binaries/main-release/msi`。Android Release APK 位于 `androidApp/build/outputs/apk/release`，正式分发前使用项目已有的 Android 签名密钥签名。
 - **构建 Android 伴侣 Debug APK**：
   ```powershell
   .\gradlew.bat :androidApp:assembleDebug
@@ -47,6 +53,12 @@
 ## 文档导航
 
 - 完整产品与架构设计：[docs/architecture-design.md](./docs/architecture-design.md)
+
+## Milestone 3 使用说明
+
+- 在「设置 → 歌词来源」指定本地歌词文件夹。可放入 `歌手 - 歌名.lrc`、`.yrc` 或明文 `.qrc`。同一首歌优先匹配逐字文件，普通 LRC 保留逐行显示。[YRC 与 QRC 格式参考](https://amll.dev/en/guides/lyric/formats)
+- 在「设置 → 悬浮歌词」切换单行、双行或封面小窗，设置字体、字号、描边、配色和逐字高亮。封面小窗从本地歌词文件夹读取按专辑名或 `歌手 - 歌名` 命名的 JPG、JPEG 和 PNG。
+- Windows 安装版可在「设置 → 悬浮歌词」中开启或关闭开机自启。自启时应用在后台启动，可通过托盘打开管理面板。
 
 ## Windows 1.1.1：iPhone 蓝牙连接排查
 

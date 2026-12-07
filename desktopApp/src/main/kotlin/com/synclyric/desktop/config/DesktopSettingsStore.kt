@@ -24,7 +24,9 @@ data class DesktopSettings(
     val bleEnabled: Boolean = true,
     val bleAutoReconnect: Boolean = true,
     val lastBleDeviceAddress: String = "",
-    val lastBleDeviceName: String = ""
+    val lastBleDeviceName: String = "",
+    val hotKeys: HotKeySettings = HotKeySettings(),
+    val overlayAppearance: OverlayAppearance = OverlayAppearance()
 ) {
     companion object {
         fun generateDefaultPin(): String = Random.nextInt(100_000, 999_999).toString()

@@ -2,6 +2,9 @@ package com.synclyric.desktop.state
 
 import com.synclyric.desktop.config.DesktopSettings
 import com.synclyric.desktop.config.DesktopSettingsStore
+import com.synclyric.desktop.config.HotKeyAction
+import com.synclyric.desktop.config.HotKeySettings
+import com.synclyric.desktop.config.OverlayAppearance
 import com.synclyric.desktop.lyrics.LocalFolderLrcReader
 import com.synclyric.desktop.transport.AdbReverseHelper
 import com.synclyric.desktop.transport.BleBridgeUiState
@@ -11,7 +14,7 @@ import com.synclyric.desktop.transport.TransportCoordinator
 import com.synclyric.desktop.transport.UnifiedConnectionInfo
 import com.synclyric.desktop.transport.WsPlaybackServer
 import com.synclyric.desktop.win32.GlobalHotKeyManager
-import com.synclyric.desktop.win32.HotKeyActions
+import com.synclyric.desktop.win32.Win32AutoStart
 import com.synclyric.desktop.win32.Win32WindowHelper
 import com.synclyric.lyrics.CircuitBreaker
 import com.synclyric.lyrics.LrcParser
@@ -67,11 +70,19 @@ data class DesktopUiState(
     val circuitStates: List<ProviderCircuitState> = emptyList(),
     val adbStatusMessage: String = "",
     val hotkeyStatusMessage: String = "",
+    val unavailableHotKeys: Set<HotKeyAction> = emptySet(),
+    val autoStartAvailable: Boolean = false,
+    val autoStartEnabled: Boolean = false,
     val isDemoMode: Boolean = false,
     val activationNonce: Long = 0L
 ) {
     val pairingQrPayload: String
         get() = "synclyric://${connection.lanIp}:${connection.boundPort}?token=${settings.pairingToken}"
+
+    fun activeHotKeyLabel(action: HotKeyAction): String? =
+        settings.hotKeys.binding(action).takeIf {
+            settings.hotKeys.enabled && it.enabled && action !in unavailableHotKeys && hotkeyStatusMessage.isEmpty()
+        }?.chord?.label
 }
 
 class DesktopAppController(
@@ -207,22 +218,25 @@ class DesktopAppController(
             }
         }
 
-        hotKeyManager = GlobalHotKeyManager(
-            HotKeyActions(
-                onToggleVisibility = { toggleOverlayVisibility() },
-                onToggleLock = { toggleOverlayLock() },
-                onRemoteCommand = { cmd -> sendRemoteCommand(cmd) }
-            )
-        )
-        val failures = hotKeyManager?.start().orEmpty()
-        val hkMsg = if (failures.isEmpty()) {
-            "全局热键已激活（老板键 Ctrl+Alt+L）"
-        } else {
-            "部分热键被其他软件占用：${failures.joinToString(", ")}"
+        val manager = GlobalHotKeyManager { action ->
+            when (action) {
+                HotKeyAction.TOGGLE_VISIBILITY -> toggleOverlayVisibility()
+                HotKeyAction.TOGGLE_LOCK -> toggleOverlayLock()
+                HotKeyAction.PLAY_PAUSE -> sendRemoteCommand(RemoteCommand.TOGGLE_PLAY_PAUSE)
+                HotKeyAction.PREVIOUS -> sendRemoteCommand(RemoteCommand.PREVIOUS)
+                HotKeyAction.NEXT -> sendRemoteCommand(RemoteCommand.NEXT)
+                HotKeyAction.VOLUME_UP -> sendRemoteCommand(RemoteCommand.VOLUME_UP)
+                HotKeyAction.VOLUME_DOWN -> sendRemoteCommand(RemoteCommand.VOLUME_DOWN)
+            }
         }
+        hotKeyManager = manager
+        val hotKeys = manager.start(_uiState.value.settings.hotKeys)
         _uiState.update {
             it.copy(
-                hotkeyStatusMessage = hkMsg,
+                hotkeyStatusMessage = hotKeys.error.orEmpty(),
+                unavailableHotKeys = hotKeys.unavailable,
+                autoStartAvailable = Win32AutoStart.available,
+                autoStartEnabled = Win32AutoStart.isEnabled(),
                 circuitStates = aggregator.circuitSnapshot()
             )
         }
@@ -300,12 +314,38 @@ class DesktopAppController(
         updateSettings { it.copy(overlayLocked = !it.overlayLocked) }
     }
 
+    fun updateHotKeys(settings: HotKeySettings): String? {
+        val result = hotKeyManager?.update(settings) ?: return "全局热键服务尚未就绪"
+        result.error?.let { return it }
+        updateSettings { it.copy(hotKeys = settings) }
+        _uiState.update { it.copy(hotkeyStatusMessage = "", unavailableHotKeys = result.unavailable) }
+        return null
+    }
+
     fun updateOverlayPosition(x: Int, y: Int) {
+        val settings = _uiState.value.settings
+        val layout = settings.overlayAppearance.layout
         val (clampedX, clampedY) = Win32WindowHelper.clampToVisibleMonitor(
-            x, y, _uiState.value.settings.overlayWidth, 120
+            x, y, layout.widthDp(settings.overlayWidth), layout.heightDp
         )
         updateSettings { it.copy(overlayX = clampedX, overlayY = clampedY) }
     }
+
+    fun updateOverlayAppearance(appearance: OverlayAppearance) {
+        updateSettings { settings ->
+            val updated = settings.copy(overlayAppearance = appearance.copy(outlineDp = appearance.outlineDp.coerceIn(0f, 4f)))
+            if (settings.overlayAppearance.layout == appearance.layout) updated else clampSettingsBounds(updated)
+        }
+    }
+
+    fun updateAutoStart(enabled: Boolean): String? =
+        Win32AutoStart.setEnabled(enabled).fold(
+            onSuccess = {
+                _uiState.update { it.copy(autoStartEnabled = enabled) }
+                null
+            },
+            onFailure = { "无法更新开机自启，请检查当前 Windows 用户的权限。" }
+        )
 
     fun updateFontSize(fontSizeSp: Float) {
         updateSettings { it.copy(fontSizeSp = fontSizeSp.coerceIn(16f, 40f)) }
@@ -518,6 +558,7 @@ class DesktopAppController(
         }
     }
 
+    @Synchronized
     private fun updateSettings(transform: (DesktopSettings) -> DesktopSettings) {
         val updated = transform(_uiState.value.settings)
         _uiState.update { it.copy(settings = updated) }
@@ -525,11 +566,12 @@ class DesktopAppController(
     }
 
     private fun clampSettingsBounds(settings: DesktopSettings): DesktopSettings {
+        val layout = settings.overlayAppearance.layout
         val (cx, cy) = Win32WindowHelper.clampToVisibleMonitor(
             settings.overlayX,
             settings.overlayY,
-            settings.overlayWidth,
-            120
+            layout.widthDp(settings.overlayWidth),
+            layout.heightDp
         )
         return if (cx == settings.overlayX && cy == settings.overlayY) {
             settings
