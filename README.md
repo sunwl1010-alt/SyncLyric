@@ -47,3 +47,14 @@
 ## 文档导航
 
 - 完整产品与架构设计：[docs/architecture-design.md](./docs/architecture-design.md)
+
+## Windows 1.1.1：iPhone 蓝牙连接排查
+
+在一台使用 USB 蓝牙适配器的 Windows 台式机上，验证了从系统配对到 SyncLyric 读取歌曲信息的完整流程。Windows 的蓝牙设置和 SyncLyric 分别显示系统连接状态及歌词同步所需的媒体连接状态。
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| Windows 显示 iPhone 已连接，SyncLyric 只显示附近的 BLE 设备 | Windows 当时只完成了经典蓝牙配对。旧版仅枚举低功耗蓝牙（BLE）设备，1.1.1 会同时识别已配对的 iPhone。 |
+| SyncLyric 显示「经典蓝牙 · 未发现 BLE」 | 歌词同步还需要低功耗蓝牙连接。在 Windows「手机连接」中选择 iPhone，使用手机相机扫码并确认配对，再回到 SyncLyric 重新扫描，选择标为「iPhone BLE」的设备。 |
+| BLE 配对成功后，旧版仍报「未发现 Apple Media Service」 | WinRT 能发现媒体服务（AMS），但旧版直接读取特征时被拒绝访问。1.1.1 会先以共享读写模式打开服务，并分别报告打开或订阅失败。 |
+| 首次连接时有播放进度，但没有歌名 | 部分播放器仅推送初始播放状态。1.1.1 在尚未收到曲目信息时主动读取当前曲目，无需等待下一次切歌。 |

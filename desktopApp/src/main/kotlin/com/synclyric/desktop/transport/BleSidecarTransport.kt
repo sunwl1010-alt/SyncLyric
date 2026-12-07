@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicReference
 enum class BleDeviceKind {
     ANDROID_SYNCLYRIC,
     IOS_AMS,
+    IOS_CLASSIC,
     PAIRED_BLE,
     UNKNOWN;
 
@@ -44,6 +45,7 @@ enum class BleDeviceKind {
         fun fromWire(value: String): BleDeviceKind = when (value.trim().lowercase()) {
             "android_synclyric" -> ANDROID_SYNCLYRIC
             "ios_ams" -> IOS_AMS
+            "ios_classic" -> IOS_CLASSIC
             "paired_ble" -> PAIRED_BLE
             else -> UNKNOWN
         }
@@ -466,8 +468,9 @@ class BleSidecarTransport(
                                 when (it.kind) {
                                     BleDeviceKind.ANDROID_SYNCLYRIC -> 0
                                     BleDeviceKind.IOS_AMS -> 1
-                                    BleDeviceKind.PAIRED_BLE -> 2
-                                    BleDeviceKind.UNKNOWN -> 3
+                                    BleDeviceKind.IOS_CLASSIC -> 2
+                                    BleDeviceKind.PAIRED_BLE -> 3
+                                    BleDeviceKind.UNKNOWN -> 4
                                 }
                             },
                             { -it.rssi }

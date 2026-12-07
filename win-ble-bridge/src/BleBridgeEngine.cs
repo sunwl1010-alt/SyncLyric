@@ -34,6 +34,7 @@ namespace SyncLyric.BleBridge
         private readonly object _scanLock = new object();
         private readonly Dictionary<string, DiscoveredMeta> _seenDevices = new Dictionary<string, DiscoveredMeta>(StringComparer.OrdinalIgnoreCase);
         private readonly SemaphoreSlim _amsAttrLock = new SemaphoreSlim(1, 1);
+        private readonly object _amsTrackLock = new object();
         private readonly SemaphoreSlim _lifecycleLock = new SemaphoreSlim(1, 1);
         private long _sessionGeneration = 0L;
         private volatile bool _disposed = false;
@@ -174,7 +175,31 @@ namespace SyncLyric.BleBridge
                 // Ignore paired enumeration errors
             }
 
-            // 2. Start active LE advertisement watcher
+            // Windows can pair an iPhone through Classic Bluetooth without a BLE endpoint.
+            try
+            {
+                const string addressProperty = "System.Devices.Aep.DeviceAddress";
+                var classicDevices = await WinRtAsync.Await(DeviceInformation.FindAllAsync(
+                    BluetoothDevice.GetDeviceSelectorFromPairingState(true),
+                    new[] { addressProperty },
+                    DeviceInformationKind.AssociationEndpoint));
+                foreach (DeviceInformation info in classicDevices)
+                {
+                    object address;
+                    ulong btAddress;
+                    if (IsIosDeviceName(info.Name) && info.Properties.TryGetValue(addressProperty, out address)
+                        && BleProtocol.TryParseBluetoothAddress(address as string, out btAddress))
+                    {
+                        EmitDiscoveredDeviceIfChanged(BleProtocol.FormatBluetoothAddress(btAddress), info.Name, 0, true, "ios_classic");
+                    }
+                }
+            }
+            catch
+            {
+                // Classic discovery is optional. Nearby BLE discovery can still run.
+            }
+
+            // Start active LE advertisement watcher.
             try
             {
                 _watcher = new BluetoothLEAdvertisementWatcher();
@@ -291,7 +316,12 @@ namespace SyncLyric.BleBridge
                 DiscoveredMeta prev;
                 if (_seenDevices.TryGetValue(address, out prev))
                 {
-                    bool kindUpgraded = prev.Kind != "android_synclyric" && kind == "android_synclyric";
+                    if (kind == "ios_classic" || (prev.Kind == "ios_classic" && kind == "unknown"))
+                    {
+                        return;
+                    }
+                    bool kindUpgraded = (prev.Kind != "android_synclyric" && kind == "android_synclyric")
+                        || (prev.Kind != "ios_ams" && prev.Kind != "android_synclyric" && kind == "ios_ams");
                     bool nameDiscovered = prev.Name.StartsWith("BLE-", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(name);
                     bool agedOut = (now - prev.LastEmitUtc).TotalMilliseconds >= 3000.0;
                     if (!kindUpgraded && !nameDiscovered && !agedOut)
@@ -332,12 +362,19 @@ namespace SyncLyric.BleBridge
             });
         }
 
+        private static bool IsIosDeviceName(string name)
+        {
+            return !string.IsNullOrWhiteSpace(name)
+                && (name.IndexOf("iPhone", StringComparison.OrdinalIgnoreCase) >= 0
+                    || name.IndexOf("iPad", StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
         private static string InferKindFromName(string name, string fallback)
         {
             if (!string.IsNullOrWhiteSpace(name))
             {
                 string lower = name.ToLowerInvariant();
-                if (lower.Contains("iphone") || lower.Contains("ipad") || lower.Contains("apple"))
+                if (IsIosDeviceName(name) || lower.Contains("apple"))
                 {
                     return "ios_ams";
                 }
@@ -368,16 +405,25 @@ namespace SyncLyric.BleBridge
                     return;
                 }
 
-                await StopScanInternalAsync(emitStopped: false);
+                await StopScanInternalAsync(emitStopped: _watcher != null);
 
                 BluetoothLEDevice dev = await WinRtAsync.Await(BluetoothLEDevice.FromBluetoothAddressAsync(btAddr));
                 if (dev == null)
                 {
+                    bool classicIos;
+                    lock (_scanLock)
+                    {
+                        DiscoveredMeta discovered;
+                        classicIos = _seenDevices.TryGetValue(BleProtocol.FormatBluetoothAddress(btAddr), out discovered)
+                            && discovered.Kind == "ios_classic";
+                    }
                     JsonCodec.Emit(new Dictionary<string, object>
                     {
                         { "type", "connect_failed" },
                         { "address", address },
-                        { "message", "无法打开蓝牙设备：" + address }
+                        { "message", classicIos
+                            ? "Windows 已通过经典蓝牙配对此 iPhone，但没有可用的低功耗蓝牙连接。可尝试用 Windows「手机连接」配对 iPhone，再回 SyncLyric 扫描。"
+                            : "无法打开低功耗蓝牙设备：" + address }
                     });
                     return;
                 }
@@ -431,13 +477,13 @@ namespace SyncLyric.BleBridge
                     amsResult.Services != null &&
                     amsResult.Services.Count > 0)
                 {
-                    bool ok = await SetupIosAmsServiceAsync(amsResult.Services[0]);
-                    if (ok) return;
+                    await SetupIosAmsServiceAsync(amsResult.Services[0]);
+                    return;
                 }
 
-                string failMsg = "未发现 SyncLyric 或 Apple Media Service (AMS) 服务。" +
-                    "若连接 iPhone，请先在 Windows「设置 → 蓝牙和其他设备」完成配对；" +
-                    "若连接 Android，请先在手机端开启「蓝牙 BLE」同步。";
+                string failMsg = IsIosDeviceName(_connectedName)
+                    ? "已找到 iPhone 的低功耗蓝牙连接，但未发现 Apple 媒体服务（AMS）。请在 iPhone 上播放一首歌后重试。"
+                    : "未发现 SyncLyric 或 Apple Media Service (AMS) 服务。若连接 Android，请先在手机端开启「蓝牙 BLE」同步。";
                 await DisconnectInternalLocked(emitEvent: false, reason: "no_service");
                 JsonCodec.Emit(new Dictionary<string, object>
                 {
@@ -544,9 +590,15 @@ namespace SyncLyric.BleBridge
             return true;
         }
 
-        private async Task<bool> SetupIosAmsServiceAsync(GattDeviceService service)
+        private async Task SetupIosAmsServiceAsync(GattDeviceService service)
         {
             _activeService = service;
+            GattOpenStatus openStatus = await WinRtAsync.Await(service.OpenAsync(GattSharingMode.SharedReadAndWrite));
+            if (openStatus != GattOpenStatus.Success && openStatus != GattOpenStatus.AlreadyOpened)
+            {
+                throw new InvalidOperationException("无法打开 iPhone 媒体服务（AMS）：" + openStatus);
+            }
+
             _connectedKind = "ios_ams";
             _iosTitle = "";
             _iosArtist = "";
@@ -558,15 +610,15 @@ namespace SyncLyric.BleBridge
             _amsEntityAttrChar = await FindCharacteristicAsync(service, BleProtocol.AmsEntityAttribute);
             _amsRemoteChar = await FindCharacteristicAsync(service, BleProtocol.AmsRemoteCommand);
 
-            if (_amsEntityUpdateChar == null || _amsRemoteChar == null)
+            if (_amsEntityUpdateChar == null)
             {
-                return false;
+                throw new InvalidOperationException("已打开 iPhone 媒体服务（AMS），但未找到播放信息特征。");
             }
 
             // Apple Media Service requires encrypted link
             try { _amsEntityUpdateChar.ProtectionLevel = GattProtectionLevel.EncryptionRequired; } catch { }
             try { if (_amsEntityAttrChar != null) _amsEntityAttrChar.ProtectionLevel = GattProtectionLevel.EncryptionRequired; } catch { }
-            try { _amsRemoteChar.ProtectionLevel = GattProtectionLevel.EncryptionRequired; } catch { }
+            try { if (_amsRemoteChar != null) _amsRemoteChar.ProtectionLevel = GattProtectionLevel.EncryptionRequired; } catch { }
 
             _amsEntityUpdateChar.ValueChanged += OnIosEntityUpdateValueChanged;
             GattCommunicationStatus cccdStatus = await WinRtAsync.Await(
@@ -576,11 +628,11 @@ namespace SyncLyric.BleBridge
             );
             if (cccdStatus != GattCommunicationStatus.Success)
             {
-                return false;
+                throw new InvalidOperationException("无法订阅 iPhone 播放信息（AMS）：" + cccdStatus);
             }
 
             // Subscribe EntityIDPlayer (0x00): Name(0), PlaybackInfo(1), Volume(2)
-            await WinRtAsync.Await(
+            GattCommunicationStatus playerStatus = await WinRtAsync.Await(
                 _amsEntityUpdateChar.WriteValueAsync(
                     WinRtAsync.ToBuffer(new byte[] { 0x00, 0x00, 0x01, 0x02 }),
                     GattWriteOption.WriteWithResponse
@@ -588,12 +640,16 @@ namespace SyncLyric.BleBridge
             );
 
             // Subscribe EntityIDTrack (0x02): Artist(0), Album(1), Title(2), Duration(3)
-            await WinRtAsync.Await(
+            GattCommunicationStatus trackStatus = await WinRtAsync.Await(
                 _amsEntityUpdateChar.WriteValueAsync(
                     WinRtAsync.ToBuffer(new byte[] { 0x02, 0x00, 0x01, 0x02, 0x03 }),
                     GattWriteOption.WriteWithResponse
                 )
             );
+            if (playerStatus != GattCommunicationStatus.Success || trackStatus != GattCommunicationStatus.Success)
+            {
+                throw new InvalidOperationException("iPhone 媒体服务（AMS）未接受播放信息订阅：" + playerStatus + "/" + trackStatus);
+            }
 
             JsonCodec.Emit(new Dictionary<string, object>
             {
@@ -603,7 +659,34 @@ namespace SyncLyric.BleBridge
                 { "kind", _connectedKind },
                 { "mtu", _mtu }
             });
-            return true;
+            await ReadIosInitialTrackAsync(Interlocked.Read(ref _sessionGeneration));
+        }
+
+        private async Task ReadIosInitialTrackAsync(long generation)
+        {
+            lock (_amsTrackLock)
+            {
+                if (!string.IsNullOrWhiteSpace(_iosTitle)) return;
+            }
+
+            // Some iOS players send playback state but do not notify the current track on registration.
+            string title = await ReadIosAttributeAsync(0x02, 0x02, generation);
+            if (string.IsNullOrWhiteSpace(title)) return;
+
+            string artist = await ReadIosAttributeAsync(0x02, 0x00, generation);
+            string album = await ReadIosAttributeAsync(0x02, 0x01, generation);
+            string duration = await ReadIosAttributeAsync(0x02, 0x03, generation);
+            lock (_amsTrackLock)
+            {
+                if (_disposed || Interlocked.Read(ref _sessionGeneration) != generation
+                    || !string.IsNullOrWhiteSpace(_iosTitle)) return;
+
+                _iosTitle = title;
+                if (artist != null) _iosArtist = artist;
+                if (album != null) _iosAlbum = album;
+                if (duration != null) _iosDurationMs = BleProtocol.ParseAmsDurationMs(duration);
+                EmitIosTrack();
+            }
         }
 
         private static async Task<GattCharacteristic> FindCharacteristicAsync(GattDeviceService service, Guid uuid)
@@ -786,52 +869,9 @@ namespace SyncLyric.BleBridge
             bool truncated = (flags & 0x01) != 0;
             string val = Encoding.UTF8.GetString(raw, 3, raw.Length - 3);
 
-            GattCharacteristic attrChar = _amsEntityAttrChar;
-            if (truncated && attrChar != null)
+            if (truncated)
             {
-                bool attrLockAcquired = false;
-                try
-                {
-                    await _amsAttrLock.WaitAsync();
-                    attrLockAcquired = true;
-                    if (_disposed ||
-                        Interlocked.Read(ref _sessionGeneration) != expectedGen ||
-                        !ReferenceEquals(attrChar, _amsEntityAttrChar))
-                    {
-                        return;
-                    }
-                    GattCommunicationStatus writeStatus = await WinRtAsync.Await(
-                        attrChar.WriteValueAsync(
-                            WinRtAsync.ToBuffer(new byte[] { entityId, attrId }),
-                            GattWriteOption.WriteWithResponse
-                        )
-                    );
-                    if (_disposed || Interlocked.Read(ref _sessionGeneration) != expectedGen)
-                    {
-                        return;
-                    }
-                    if (writeStatus == GattCommunicationStatus.Success)
-                    {
-                        GattReadResult readRes = await WinRtAsync.Await(
-                            attrChar.ReadValueAsync(BluetoothCacheMode.Uncached)
-                        );
-                        if (readRes != null && readRes.Status == GattCommunicationStatus.Success && readRes.Value != null)
-                        {
-                            byte[] fullBytes = WinRtAsync.FromBuffer(readRes.Value);
-                            val = Encoding.UTF8.GetString(fullBytes);
-                        }
-                    }
-                }
-                catch
-                {
-                }
-                finally
-                {
-                    if (attrLockAcquired)
-                    {
-                        try { _amsAttrLock.Release(); } catch { }
-                    }
-                }
+                val = await ReadIosAttributeAsync(entityId, attrId, expectedGen) ?? val;
             }
 
             if (_disposed || Interlocked.Read(ref _sessionGeneration) != expectedGen)
@@ -864,24 +904,66 @@ namespace SyncLyric.BleBridge
             }
             else if (entityId == 0x02)
             {
-                if (attrId == 0x00) _iosArtist = val ?? "";
-                else if (attrId == 0x01) _iosAlbum = val ?? "";
-                else if (attrId == 0x02) _iosTitle = val ?? "";
-                else if (attrId == 0x03) _iosDurationMs = BleProtocol.ParseAmsDurationMs(val);
-
-                if (!string.IsNullOrWhiteSpace(_iosTitle) || !string.IsNullOrWhiteSpace(_iosArtist))
+                lock (_amsTrackLock)
                 {
-                    JsonCodec.Emit(new Dictionary<string, object>
-                    {
-                        { "type", "track" },
-                        { "title", _iosTitle },
-                        { "artist", _iosArtist },
-                        { "album", _iosAlbum },
-                        { "durationMs", _iosDurationMs },
-                        { "sourcePackage", _iosPlayerName }
-                    });
+                    if (_disposed || Interlocked.Read(ref _sessionGeneration) != expectedGen) return;
+                    if (attrId == 0x00) _iosArtist = val ?? "";
+                    else if (attrId == 0x01) _iosAlbum = val ?? "";
+                    else if (attrId == 0x02) _iosTitle = val ?? "";
+                    else if (attrId == 0x03) _iosDurationMs = BleProtocol.ParseAmsDurationMs(val);
+                    EmitIosTrack();
                 }
             }
+        }
+
+        private async Task<string> ReadIosAttributeAsync(byte entityId, byte attrId, long generation)
+        {
+            GattCharacteristic attrChar = _amsEntityAttrChar;
+            if (attrChar == null || _disposed) return null;
+
+            bool acquired = false;
+            try
+            {
+                await _amsAttrLock.WaitAsync();
+                acquired = true;
+                if (_disposed || Interlocked.Read(ref _sessionGeneration) != generation) return null;
+
+                GattCommunicationStatus writeStatus = await WinRtAsync.Await(attrChar.WriteValueAsync(
+                    WinRtAsync.ToBuffer(new byte[] { entityId, attrId }), GattWriteOption.WriteWithResponse));
+                if (writeStatus != GattCommunicationStatus.Success || _disposed
+                    || Interlocked.Read(ref _sessionGeneration) != generation) return null;
+
+                GattReadResult result = await WinRtAsync.Await(attrChar.ReadValueAsync(BluetoothCacheMode.Uncached));
+                return result != null && result.Status == GattCommunicationStatus.Success && result.Value != null
+                    ? Encoding.UTF8.GetString(WinRtAsync.FromBuffer(result.Value))
+                    : null;
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (acquired)
+                {
+                    try { _amsAttrLock.Release(); } catch (ObjectDisposedException) { }
+                }
+            }
+        }
+
+        private void EmitIosTrack()
+        {
+            if (string.IsNullOrWhiteSpace(_iosTitle) && string.IsNullOrWhiteSpace(_iosArtist)) return;
+
+            JsonCodec.Emit(new Dictionary<string, object>
+            {
+                { "type", "track" },
+                { "title", _iosTitle },
+                { "artist", _iosArtist },
+                { "album", _iosAlbum },
+                { "durationMs", _iosDurationMs },
+                { "sourcePackage", _iosPlayerName }
+            });
         }
 
         public async Task DisconnectAsync()

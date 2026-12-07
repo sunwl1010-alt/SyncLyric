@@ -90,7 +90,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "SyncLyric"
-            packageVersion = "1.1.0"
+            packageVersion = "1.1.1"
             appResourcesRootDir.set(generatedAppResourcesDir)
 
             modules(

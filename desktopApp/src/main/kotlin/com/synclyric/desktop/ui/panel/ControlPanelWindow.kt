@@ -355,7 +355,8 @@ private fun BleConnectionCard(state: DesktopUiState, controller: DesktopAppContr
                     ble.discoveredDevices.take(6).forEach { dev: BleDiscoveredDevice ->
                         val kindLabel = when (dev.kind) {
                             BleDeviceKind.ANDROID_SYNCLYRIC -> "Android SyncLyric"
-                            BleDeviceKind.IOS_AMS -> "iPhone AMS"
+                            BleDeviceKind.IOS_AMS -> "iPhone BLE"
+                            BleDeviceKind.IOS_CLASSIC -> "经典蓝牙 · 未发现 BLE"
                             BleDeviceKind.PAIRED_BLE -> "已配对蓝牙"
                             BleDeviceKind.UNKNOWN -> "BLE 设备"
                         }
