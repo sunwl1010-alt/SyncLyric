@@ -582,6 +582,11 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
         PanelCard(Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Android USB 连接", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "前置条件：电脑需已有 adb 环境（Android Platform-Tools 或已加入 PATH）且手机开启「USB 调试」并点允许；若他人电脑未装 adb，可改用手机「USB 网络共享」走上方局域网配对，或切到「蓝牙 BLE」。",
+                    fontSize = 12.sp,
+                    color = DesktopPalette.muted
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = { controller.setupAdbReverse() }) {
                         Icon(DesktopIcons.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -596,6 +601,67 @@ private fun ConnectionTab(state: DesktopUiState, controller: DesktopAppControlle
                     Text(state.adbStatusMessage, fontSize = 13.sp, color = DesktopPalette.accent)
                 }
             }
+        }
+
+        ConnectionGuideCard()
+    }
+}
+
+@Composable
+private fun ConnectionGuideCard() {
+    var expanded by remember { mutableStateOf(true) }
+    PanelCard(Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("使用场景与连接说明", fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "收起" else "展开", fontSize = 12.sp)
+                }
+            }
+            if (expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GuideScenarioRow(
+                        title = "1. iPhone / iPad（蓝牙直连 · 免装 App）",
+                        detail = "适合有蓝牙或免驱 USB 蓝牙适配器的电脑。先在 Windows「设置 → 蓝牙」或「手机连接」完成低功耗蓝牙（BLE）配对，再点上方「扫描蓝牙设备」，连接带「可同步歌词」标签的 iPhone。"
+                    )
+                    GuideScenarioRow(
+                        title = "2. Android 局域网 Wi-Fi（推荐日常使用）",
+                        detail = "手机与电脑在同一 Wi-Fi 且未开启访客/AP 隔离时使用。手机安装 SyncLyric 伴侣 App 后扫上方二维码或输入 PIN 即可连接，支持同步歌曲、切歌与手机代查歌词。"
+                    )
+                    GuideScenarioRow(
+                        title = "3. Android 纯蓝牙 BLE（无 Wi-Fi / 公司隔离最省心）",
+                        detail = "手机和电脑不在同一局域网、且电脑没装 adb 时使用。在手机伴侣 App 切到「蓝牙 BLE」开启广播，再在上方扫描连接 SyncLyric 设备。"
+                    )
+                    GuideScenarioRow(
+                        title = "4. Android USB 线连接（超稳低延迟）",
+                        detail = "电脑已有 adb 时开启手机「USB 调试」后点击「配置 USB 连接」；若电脑无 adb，可在手机打开「USB 网络共享」后走上方 Wi-Fi/IP 配对。"
+                    )
+                    HorizontalDivider(color = DesktopPalette.line)
+                    Text(
+                        "桌面操作提示：未锁定时按住悬浮歌词任意处可平滑拖动位置；在「设置 → 悬浮歌词」可切换「隐蔽摸鱼 + 极简摸鱼条」，锁定穿透后不影响点击底层工作窗口，按全局热键可一键秒隐/控播。",
+                        fontSize = 12.sp,
+                        color = DesktopPalette.muted
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuideScenarioRow(title: String, detail: String) {
+    Surface(
+        color = DesktopPalette.inset,
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = DesktopPalette.accent)
+            Text(detail, fontSize = 12.sp, color = DesktopPalette.muted)
         }
     }
 }
