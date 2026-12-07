@@ -112,6 +112,7 @@ compose.desktop {
                 dirChooser = true
                 perUserInstall = true
                 upgradeUuid = "8f4b3e2a-9c5d-4a1e-b7d2-3e6f1a0c5d8b"
+                iconFile.set(project.file("src/main/resources/app-icon.ico"))
             }
         }
     }
@@ -130,9 +131,14 @@ val packageReleaseSetupExe by tasks.registering(Exec::class) {
     outputs.file(releaseSetupExe)
 
     doFirst {
-        val iconFile = layout.buildDirectory.dir("compose/default-resources").get().asFile
-            .walkTopDown()
-            .firstOrNull { it.isFile && it.name.equals("default-icon-windows.ico", ignoreCase = true) }
+        val customIco = project.file("src/main/resources/app-icon.ico")
+        val iconFile = if (customIco.isFile) {
+            customIco
+        } else {
+            layout.buildDirectory.dir("compose/default-resources").get().asFile
+                .walkTopDown()
+                .firstOrNull { it.isFile && it.name.equals("default-icon-windows.ico", ignoreCase = true) }
+        }
         val args = mutableListOf(
             "powershell.exe",
             "-NoProfile",

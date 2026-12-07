@@ -3,6 +3,8 @@ package com.synclyric.desktop.ui.panel
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -36,6 +38,7 @@ import com.synclyric.desktop.ui.DesktopPalette
 import java.awt.GraphicsEnvironment
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun OverlayAppearanceCard(state: DesktopUiState, controller: DesktopAppController) {
     val appearance = state.settings.overlayAppearance
@@ -48,25 +51,44 @@ internal fun OverlayAppearanceCard(state: DesktopUiState, controller: DesktopApp
     PanelCard(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("悬浮歌词", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("配色", modifier = Modifier.weight(1f))
-                OverlayPreset.entries.forEach { preset ->
-                    FilterChip(
-                        selected = appearance.preset == preset,
-                        onClick = { controller.updateOverlayAppearance(appearance.copy(preset = preset)) },
-                        label = { Text(preset.label) }
-                    )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("配色")
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OverlayPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = appearance.preset == preset,
+                            onClick = { controller.updateOverlayAppearance(appearance.copy(preset = preset)) },
+                            label = { Text(preset.label) }
+                        )
+                    }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("悬浮布局", modifier = Modifier.weight(1f))
-                OverlayLayout.entries.forEach { layout ->
-                    FilterChip(
-                        selected = appearance.layout == layout,
-                        onClick = { controller.updateOverlayAppearance(appearance.copy(layout = layout)) },
-                        label = { Text(layout.label) }
-                    )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("悬浮布局")
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OverlayLayout.entries.forEach { layout ->
+                        FilterChip(
+                            selected = appearance.layout == layout,
+                            onClick = { controller.updateOverlayAppearance(appearance.copy(layout = layout)) },
+                            label = { Text(layout.label) }
+                        )
+                    }
                 }
+            }
+            if (appearance.layout == OverlayLayout.STEALTH_STRIP || appearance.preset == OverlayPreset.STEALTH) {
+                Text(
+                    "隐蔽摸鱼模式：低饱和雾面半透微胶囊，深色编辑器不抢眼、浅色网页/文档也能清晰辨认。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DesktopPalette.muted
+                )
             }
             if (appearance.layout == OverlayLayout.ALBUM_CARD) {
                 Text(

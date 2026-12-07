@@ -74,6 +74,14 @@ namespace SyncLyric.Setup
                 }
                 catch (Exception ex)
                 {
+                    try
+                    {
+                        File.WriteAllText(
+                            Path.Combine(Path.GetTempPath(), "synclyric-setup-error.log"),
+                            DateTime.Now.ToString("s") + " " + ex.ToString()
+                        );
+                    }
+                    catch { }
                     Console.Error.WriteLine("Install failed: " + ex.Message);
                     return 1;
                 }
@@ -664,10 +672,7 @@ namespace SyncLyric.Setup
             {
                 ct.ThrowIfCancellationRequested();
                 string dirPath = Path.Combine(targetDir, managedDirs[i]);
-                if (Directory.Exists(dirPath))
-                {
-                    Directory.Delete(dirPath, true);
-                }
+                DeleteDirectoryWithRetry(dirPath, ct);
             }
 
             emit(10, "正在读取安装包内容...", "");
@@ -726,7 +731,7 @@ namespace SyncLyric.Setup
                         }
 
                         using (Stream src = entry.Open())
-                        using (FileStream dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
+                        using (FileStream dst = OpenFileWithRetry(destPath, ct))
                         {
                             int read;
                             while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
@@ -779,9 +784,52 @@ namespace SyncLyric.Setup
             catch { }
         }
 
+        private static void DeleteDirectoryWithRetry(string dirPath, CancellationToken ct)
+        {
+            if (!Directory.Exists(dirPath)) return;
+            for (int attempt = 0; attempt < 10; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    Directory.Delete(dirPath, true);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    if (attempt >= 9 || (!(ex is IOException) && !(ex is UnauthorizedAccessException)))
+                    {
+                        throw;
+                    }
+                    Thread.Sleep(250);
+                }
+            }
+        }
+
+        private static FileStream OpenFileWithRetry(string destPath, CancellationToken ct)
+        {
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    return new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536);
+                }
+                catch (Exception ex)
+                {
+                    if (attempt >= 7 || (!(ex is IOException) && !(ex is UnauthorizedAccessException)))
+                    {
+                        throw;
+                    }
+                    Thread.Sleep(200);
+                }
+            }
+            return new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536);
+        }
+
         private static void StopRunningProcesses()
         {
-            string[] names = new string[] { "SyncLyric", "win-ble-bridge" };
+            string[] names = new string[] { "win-ble-bridge", "SyncLyric" };
             for (int n = 0; n < names.Length; n++)
             {
                 Process[] procs = Process.GetProcessesByName(names[n]);
@@ -792,12 +840,8 @@ namespace SyncLyric.Setup
                     {
                         if (!p.HasExited)
                         {
-                            p.CloseMainWindow();
-                            if (!p.WaitForExit(1500))
-                            {
-                                p.Kill();
-                                p.WaitForExit(2000);
-                            }
+                            p.Kill();
+                            p.WaitForExit(3000);
                         }
                     }
                     catch { }
@@ -807,7 +851,7 @@ namespace SyncLyric.Setup
                     }
                 }
             }
-            Thread.Sleep(250);
+            Thread.Sleep(400);
         }
 
         private static void CreateShortcuts(string targetDir, string exePath)

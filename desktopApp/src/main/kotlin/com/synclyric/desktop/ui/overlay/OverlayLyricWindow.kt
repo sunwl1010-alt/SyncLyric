@@ -2,12 +2,14 @@ package com.synclyric.desktop.ui.overlay
 
 import com.synclyric.desktop.config.HotKeyAction
 import com.synclyric.desktop.config.OverlayLayout
+import com.synclyric.desktop.config.OverlayPreset
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +21,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -229,6 +233,31 @@ fun OverlayLyricWindow(
                 }
 
                 val track = state.currentTrack
+                val isStealthStrip = appearance.layout == OverlayLayout.STEALTH_STRIP
+                val isStealthPalette = appearance.preset == OverlayPreset.STEALTH
+                val useStealthPill = settings.overlayLocked && (isStealthStrip || isStealthPalette)
+                val pillModifier = if (useStealthPill) {
+                    Modifier
+                        .wrapContentWidth()
+                        .widthIn(max = appearance.layout.widthDp(settings.overlayWidth).dp - 32.dp)
+                        .background(Color(0xFF101315).copy(alpha = 0.56f), RoundedCornerShape(8.dp))
+                        .border(1.dp, Color(0xFFCBD5E1).copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+                val mainFontSize = if (isStealthStrip) {
+                    (settings.fontSizeSp * 0.68f).coerceIn(13f, 17f).sp
+                } else {
+                    settings.fontSizeSp.sp
+                }
+                val mainWeight = if (isStealthStrip || isStealthPalette) FontWeight.Medium else FontWeight.SemiBold
+                val mainShadow = if (isStealthStrip || isStealthPalette) {
+                    Shadow(color = Color.Black.copy(alpha = 0.65f), offset = Offset(1f, 1f), blurRadius = 2.5f)
+                } else {
+                    Shadow(color = Color.Black.copy(alpha = 0.9f), offset = Offset(1.5f, 1.5f), blurRadius = 6f)
+                }
+
                 if (appearance.layout == OverlayLayout.ALBUM_CARD && track != null) {
                     AlbumTrackCard(track, settings.offlineLrcDir, primaryColor, secondaryColor, highlight, fontFamily)
                 } else if (primaryText.isNotEmpty()) {
@@ -242,22 +271,19 @@ fun OverlayLyricWindow(
                         label = "lyricTransition"
                     ) { (mainLine, subLine, wordLine) ->
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = pillModifier,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             OverlayLine(
                                 text = timedLyricText(mainLine, wordLine, state.positionMs, primaryColor, highlight),
                                 outlineDp = appearance.outlineDp,
+                                fillMaxWidth = !useStealthPill,
                                 style = TextStyle(
                                     color = primaryColor,
                                     fontFamily = fontFamily,
-                                    fontSize = settings.fontSizeSp.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    shadow = Shadow(
-                                        color = Color.Black.copy(alpha = 0.9f),
-                                        offset = Offset(1.5f, 1.5f),
-                                        blurRadius = 6f
-                                    )
+                                    fontSize = mainFontSize,
+                                    fontWeight = mainWeight,
+                                    shadow = mainShadow
                                 )
                             )
                             if (!subLine.isNullOrBlank()) {
@@ -265,6 +291,7 @@ fun OverlayLyricWindow(
                                 OverlayLine(
                                     text = AnnotatedString(subLine),
                                     outlineDp = appearance.outlineDp * 0.7f,
+                                    fillMaxWidth = !useStealthPill,
                                     style = TextStyle(
                                         color = secondaryColor,
                                         fontFamily = fontFamily,
@@ -288,8 +315,14 @@ fun OverlayLyricWindow(
 
 @OptIn(ExperimentalTextApi::class)
 @Composable
-private fun OverlayLine(text: AnnotatedString, outlineDp: Float, style: TextStyle) {
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+private fun OverlayLine(
+    text: AnnotatedString,
+    outlineDp: Float,
+    fillMaxWidth: Boolean = true,
+    style: TextStyle
+) {
+    val boxModifier = if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier.wrapContentWidth()
+    Box(boxModifier, contentAlignment = Alignment.Center) {
         if (outlineDp > 0f) {
             val width = with(LocalDensity.current) { outlineDp.dp.toPx() }
             Text(

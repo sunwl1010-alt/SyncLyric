@@ -2,8 +2,11 @@ package com.synclyric.desktop.win32
 
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.Structure
 import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef.HWND
+import com.sun.jna.ptr.IntByReference
+import com.sun.jna.win32.StdCallLibrary
 import java.awt.GraphicsEnvironment
 import java.awt.Rectangle
 import java.awt.Window
@@ -29,6 +32,40 @@ object Win32WindowHelper {
 
     private fun isWindows(): Boolean =
         System.getProperty("os.name").orEmpty().lowercase().contains("win")
+
+    private const val DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+
+    @Structure.FieldOrder("cxLeftWidth", "cxRightWidth", "cyTopHeight", "cyBottomHeight")
+    class DwmMargins : Structure() {
+        @JvmField var cxLeftWidth: Int = 1
+        @JvmField var cxRightWidth: Int = 1
+        @JvmField var cyTopHeight: Int = 1
+        @JvmField var cyBottomHeight: Int = 1
+    }
+
+    private interface Dwmapi : StdCallLibrary {
+        fun DwmSetWindowAttribute(hwnd: HWND, dwAttribute: Int, pvAttribute: IntByReference, cbAttribute: Int): Int
+        fun DwmExtendFrameIntoClientArea(hwnd: HWND, pMarInset: DwmMargins): Int
+
+        companion object {
+            val INSTANCE: Dwmapi by lazy { Native.load("dwmapi", Dwmapi::class.java) }
+        }
+    }
+
+    fun applyDarkWindowChrome(awtWindow: Window) {
+        if (!isWindows() || !awtWindow.isDisplayable) return
+        runCatching {
+            val pointer = Native.getComponentPointer(awtWindow) ?: return
+            val hwnd = HWND(pointer)
+            Dwmapi.INSTANCE.DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                IntByReference(1),
+                4
+            )
+            Dwmapi.INSTANCE.DwmExtendFrameIntoClientArea(hwnd, DwmMargins())
+        }
+    }
 
     fun applyOverlayStyles(awtWindow: Window, clickThrough: Boolean) {
         if (!isWindows() || !awtWindow.isDisplayable) return

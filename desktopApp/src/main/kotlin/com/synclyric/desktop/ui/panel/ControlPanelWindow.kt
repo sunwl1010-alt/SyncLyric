@@ -1,10 +1,18 @@
 package com.synclyric.desktop.ui.panel
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -31,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -51,6 +60,7 @@ import com.synclyric.desktop.ui.DesktopPalette
 import com.synclyric.desktop.ui.DesktopTheme
 import com.synclyric.desktop.ui.PanelCard
 import com.synclyric.desktop.ui.timedLyricText
+import com.synclyric.desktop.win32.Win32WindowHelper
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,8 +73,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +92,10 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.window.WindowScope
+import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.rememberWindowState
 import com.synclyric.desktop.state.DesktopAppController
 import com.synclyric.desktop.state.DesktopUiState
@@ -82,7 +106,9 @@ import com.synclyric.protocol.LyricDisplayMode
 import com.synclyric.protocol.LyricFetchMode
 import com.synclyric.protocol.PlayStatus
 import com.synclyric.protocol.RemoteCommand
+import java.awt.Cursor
 import java.awt.Dimension
+import javax.imageio.ImageIO
 import kotlin.math.roundToInt
 
 private enum class PanelPage(val label: String, val icon: ImageVector) {
@@ -97,12 +123,18 @@ fun ControlPanelWindow(state: DesktopUiState, controller: DesktopAppController) 
     if (!state.panelOpen) return
 
     val windowState = rememberWindowState(size = DpSize(960.dp, 720.dp))
+    val appIcon = remember { loadAppIconPainter() }
     Window(
         onCloseRequest = { controller.closeControlPanel() },
         title = "SyncLyric 管理面板",
+        icon = appIcon,
+        undecorated = true,
         state = windowState
     ) {
-        LaunchedEffect(Unit) { window.minimumSize = Dimension(760, 520) }
+        LaunchedEffect(window) {
+            window.minimumSize = Dimension(760, 520)
+            Win32WindowHelper.applyDarkWindowChrome(window)
+        }
         LaunchedEffect(state.activationNonce) {
             if ((window.extendedState and java.awt.Frame.ICONIFIED) != 0) {
                 window.extendedState = window.extendedState and java.awt.Frame.ICONIFIED.inv()
@@ -111,23 +143,45 @@ fun ControlPanelWindow(state: DesktopUiState, controller: DesktopAppController) 
             window.requestFocus()
         }
 
+        val isMaximized = windowState.placement == WindowPlacement.Maximized
         DesktopTheme {
-            Surface(modifier = Modifier.fillMaxSize(), color = DesktopPalette.canvas) {
-                var page by remember { mutableStateOf(PanelPage.CONNECTION) }
-                Row(Modifier.fillMaxSize()) {
-                    PanelNavigation(page = page, onSelect = { page = it })
-                    Box(Modifier.fillMaxHeight().width(1.dp).background(DesktopPalette.line))
-                    Column(Modifier.weight(1f).fillMaxHeight()) {
-                        PanelHeader(page, state, controller)
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = DesktopPalette.canvas,
+                border = if (isMaximized) null else BorderStroke(1.dp, DesktopPalette.line)
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    var page by remember { mutableStateOf(PanelPage.CONNECTION) }
+                    Column(Modifier.fillMaxSize()) {
+                        CustomDarkTitleBar(
+                            appIcon = appIcon,
+                            isMaximized = isMaximized,
+                            onMinimize = { windowState.isMinimized = true },
+                            onToggleMaximize = {
+                                windowState.placement = if (isMaximized) WindowPlacement.Floating else WindowPlacement.Maximized
+                            },
+                            onClose = { controller.closeControlPanel() }
+                        )
                         HorizontalDivider(color = DesktopPalette.line)
-                        Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp)) {
-                            when (page) {
-                                PanelPage.CONNECTION -> ConnectionTab(state, controller)
-                                PanelPage.PLAYBACK -> LyricsAndControlsTab(state, controller)
-                                PanelPage.SEARCH -> ManualSearchTab(state, controller)
-                                PanelPage.SETTINGS -> SettingsTab(state, controller)
+                        Row(Modifier.weight(1f).fillMaxWidth()) {
+                            PanelNavigation(page = page, appIcon = appIcon, onSelect = { page = it })
+                            Box(Modifier.fillMaxHeight().width(1.dp).background(DesktopPalette.line))
+                            Column(Modifier.weight(1f).fillMaxHeight()) {
+                                PanelHeader(page, state, controller)
+                                HorizontalDivider(color = DesktopPalette.line)
+                                Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp)) {
+                                    when (page) {
+                                        PanelPage.CONNECTION -> ConnectionTab(state, controller)
+                                        PanelPage.PLAYBACK -> LyricsAndControlsTab(state, controller)
+                                        PanelPage.SEARCH -> ManualSearchTab(state, controller)
+                                        PanelPage.SETTINGS -> SettingsTab(state, controller)
+                                    }
+                                }
                             }
                         }
+                    }
+                    if (!isMaximized) {
+                        FramelessResizeEdges(windowState = windowState)
                     }
                 }
             }
@@ -135,8 +189,220 @@ fun ControlPanelWindow(state: DesktopUiState, controller: DesktopAppController) 
     }
 }
 
+private fun loadAppIconPainter(): Painter? = runCatching {
+    Thread.currentThread().contextClassLoader.getResourceAsStream("app-icon.png")?.use { stream ->
+        val img = ImageIO.read(stream) ?: return null
+        BitmapPainter(img.toComposeImageBitmap())
+    }
+}.getOrNull()
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PanelNavigation(page: PanelPage, onSelect: (PanelPage) -> Unit) {
+private fun WindowScope.CustomDarkTitleBar(
+    appIcon: Painter?,
+    isMaximized: Boolean,
+    onMinimize: () -> Unit,
+    onToggleMaximize: () -> Unit,
+    onClose: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(36.dp)
+            .background(DesktopPalette.navigation),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        WindowDraggableArea(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                    onDoubleClick = onToggleMaximize
+                )
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (appIcon != null) {
+                    Image(
+                        painter = appIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Text(
+                    "SyncLyric",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = DesktopPalette.text
+                )
+                Text(
+                    "控制面板",
+                    fontSize = 11.sp,
+                    color = DesktopPalette.muted
+                )
+                Surface(
+                    color = DesktopPalette.raised,
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        "1.3.0",
+                        fontSize = 10.sp,
+                        color = DesktopPalette.accent,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                    )
+                }
+            }
+        }
+
+        TitleBarCaptionButton(
+            kind = CaptionButtonKind.MINIMIZE,
+            onClick = onMinimize
+        )
+        TitleBarCaptionButton(
+            kind = if (isMaximized) CaptionButtonKind.RESTORE else CaptionButtonKind.MAXIMIZE,
+            onClick = onToggleMaximize
+        )
+        TitleBarCaptionButton(
+            kind = CaptionButtonKind.CLOSE,
+            onClick = onClose
+        )
+    }
+}
+
+private enum class CaptionButtonKind {
+    MINIMIZE,
+    MAXIMIZE,
+    RESTORE,
+    CLOSE
+}
+
+@Composable
+private fun TitleBarCaptionButton(kind: CaptionButtonKind, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bgColor = when {
+        hovered && kind == CaptionButtonKind.CLOSE -> Color(0xFFC42B1C)
+        hovered -> DesktopPalette.raised
+        else -> Color.Transparent
+    }
+    val fgColor = if (hovered && kind == CaptionButtonKind.CLOSE) Color.White else DesktopPalette.muted
+
+    Box(
+        modifier = Modifier
+            .width(44.dp)
+            .height(36.dp)
+            .background(bgColor)
+            .hoverable(interaction)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.size(10.dp)) {
+            val stroke = 1.25f.dp.toPx()
+            when (kind) {
+                CaptionButtonKind.MINIMIZE -> {
+                    val y = size.height / 2f
+                    drawLine(fgColor, Offset(0f, y), Offset(size.width, y), strokeWidth = stroke)
+                }
+                CaptionButtonKind.MAXIMIZE -> {
+                    drawRect(fgColor, Offset(0.5f, 0.5f), Size(size.width - 1f, size.height - 1f), style = Stroke(stroke))
+                }
+                CaptionButtonKind.RESTORE -> {
+                    val backSize = size.width * 0.76f
+                    drawLine(fgColor, Offset(size.width - backSize, 0f), Offset(size.width, 0f), strokeWidth = stroke)
+                    drawLine(fgColor, Offset(size.width, 0f), Offset(size.width, backSize), strokeWidth = stroke)
+                    drawRect(fgColor, Offset(0f, size.height - backSize), Size(backSize, backSize), style = Stroke(stroke))
+                }
+                CaptionButtonKind.CLOSE -> {
+                    drawLine(fgColor, Offset(0f, 0f), Offset(size.width, size.height), strokeWidth = stroke)
+                    drawLine(fgColor, Offset(size.width, 0f), Offset(0f, size.height), strokeWidth = stroke)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FramelessResizeEdges(windowState: WindowState) {
+    val density = LocalDensity.current.density
+    val minW = 760f
+    val minH = 520f
+
+    Box(Modifier.fillMaxSize()) {
+        // Right edge
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .width(5.dp)
+                .fillMaxHeight()
+                .pointerHoverIcon(PointerIcon(Cursor(Cursor.E_RESIZE_CURSOR)))
+                .pointerInput(density) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        val nw = (windowState.size.width.value + dragAmount.x / density).coerceAtLeast(minW)
+                        windowState.size = DpSize(nw.dp, windowState.size.height)
+                    }
+                }
+        )
+        // Bottom edge
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(5.dp)
+                .pointerHoverIcon(PointerIcon(Cursor(Cursor.S_RESIZE_CURSOR)))
+                .pointerInput(density) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        val nh = (windowState.size.height.value + dragAmount.y / density).coerceAtLeast(minH)
+                        windowState.size = DpSize(windowState.size.width, nh.dp)
+                    }
+                }
+        )
+        // Left edge
+        Box(
+            Modifier
+                .align(Alignment.CenterStart)
+                .width(5.dp)
+                .fillMaxHeight()
+                .pointerHoverIcon(PointerIcon(Cursor(Cursor.W_RESIZE_CURSOR)))
+                .pointerInput(density) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        val dx = dragAmount.x / density
+                        val candidateW = windowState.size.width.value - dx
+                        if (candidateW >= minW) {
+                            windowState.size = DpSize(candidateW.dp, windowState.size.height)
+                            windowState.position = WindowPosition((windowState.position.x.value + dx).dp, windowState.position.y)
+                        }
+                    }
+                }
+        )
+        // Bottom-right corner
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .size(12.dp)
+                .pointerHoverIcon(PointerIcon(Cursor(Cursor.SE_RESIZE_CURSOR)))
+                .pointerInput(density) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        val nw = (windowState.size.width.value + dragAmount.x / density).coerceAtLeast(minW)
+                        val nh = (windowState.size.height.value + dragAmount.y / density).coerceAtLeast(minH)
+                        windowState.size = DpSize(nw.dp, nh.dp)
+                    }
+                }
+        )
+    }
+}
+
+@Composable
+private fun PanelNavigation(page: PanelPage, appIcon: Painter?, onSelect: (PanelPage) -> Unit) {
     Column(
         Modifier.width(176.dp).fillMaxHeight().background(DesktopPalette.navigation).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -146,13 +412,21 @@ private fun PanelNavigation(page: PanelPage, onSelect: (PanelPage) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                Modifier.size(34.dp).background(DesktopPalette.accent, RoundedCornerShape(9.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    listOf(9, 17, 13).forEach { height ->
-                        Box(Modifier.width(3.dp).height(height.dp).background(DesktopPalette.onAccent, RoundedCornerShape(2.dp)))
+            if (appIcon != null) {
+                Image(
+                    painter = appIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
+                )
+            } else {
+                Box(
+                    Modifier.size(34.dp).background(DesktopPalette.accent, RoundedCornerShape(9.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        listOf(9, 17, 13).forEach { height ->
+                            Box(Modifier.width(3.dp).height(height.dp).background(DesktopPalette.onAccent, RoundedCornerShape(2.dp)))
+                        }
                     }
                 }
             }

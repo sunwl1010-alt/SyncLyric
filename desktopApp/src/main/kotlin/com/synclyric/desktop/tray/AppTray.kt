@@ -405,6 +405,21 @@ private fun TrayMenuRow(
  */
 private fun createTrayIconImage(): BufferedImage {
     val size = 64
+    val loaded = runCatching {
+        Thread.currentThread().contextClassLoader.getResourceAsStream("app-icon.png")?.use { stream ->
+            javax.imageio.ImageIO.read(stream)
+        }
+    }.getOrNull()
+    if (loaded != null) {
+        val image = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
+        val g = image.createGraphics()
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+        g.drawImage(loaded, 0, 0, size, size, null)
+        g.dispose()
+        return image
+    }
+
     val image = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
     val g = image.createGraphics()
     g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
